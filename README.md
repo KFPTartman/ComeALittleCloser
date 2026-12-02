@@ -19,25 +19,42 @@ uv run --locked --no-group cpu -m come_a_little_bit_closer.data.radio_browser
 uv run --locked --no-group cpu uvicorn come_a_little_bit_closer.web.app:create_app --factory --host 127.0.0.1 --port 8765
 ```
 
-Open the [local explorer](http://127.0.0.1:8765/). Enter `nearest rock station`, choose **Spherical coordinates · control**, and click an empty spot on the globe to set the origin. You can also enter latitude `40.73` and longitude `-73.99` under **Origin & filters**, then click **Explore**. The results drawer shows both rankings and their geographic distances by rank. In the coordinate control, the two rankings generally agree. Try **Embedding** to rotate the 3D PCA plot or **Aa** to toggle the top station names. Hover over a bar or station to highlight it across the rankings and active view. Click a station to stream audio from its provider.
+Open the local explorer and enter `nearest rock station`. Choose **Spherical coordinates · control** and click an empty spot on the globe to set the origin. You can also enter latitude `40.73` and longitude `-73.99` under **Origin & filters**, then click **Explore**. The results drawer shows both rankings and their geographic distances by rank. In the coordinate control, the two rankings generally agree. [Open the demo](http://127.0.0.1:8765/)
+
+Switch to **Embedding** to orbit the Three.js point cloud. Drag the **Geography–Embedding** slider to move stations between their actual locations on a 3D globe and their PCA positions. Press **Play** to watch the transition with motion trails for the top results. At the geography end, colored arcs trace routes from the origin to ranked stations. The globe uses bundled Natural Earth boundaries and requires WebGL 2. Open **Info** and select a cluster to isolate its stations, or choose **All clusters** to restore the full view. The slider and cluster filters affect the plot. **Aa** toggles top station names, and clicking a station streams audio from its provider.
+
+Open **Trade-offs** to see geographic distance and cosine similarity for every eligible station. Look toward the upper right for distant stations the model considers similar. The marked points and dashed guides connect the scatter plot to the two top-k lists. Hover over a point to inspect its scores and ranks, or click it to listen.
+
+Open **Rank changes** in the results drawer to see how stations move between the geographic and embedding rankings. Hover over a line or use the arrow keys to highlight its station across views. Click the line or press Enter to listen.
+
+Open **Findings** from the title area for interactive plots of the paper’s layer probes, cosine neighbors, and station search results. The charts use bundled values from the recorded experiments and include links to their source tables and validation figures.
 
 For a shared demo catalog, copy `data/processed/stations.duckdb` from a collaborator and skip the live fetch. A standalone snapshot at `data/raw/radio-browser-geolocated.json` also works. The server builds the database on startup when needed. The fetch command saves metadata and a checksum next to the snapshot and backs up an existing snapshot under `data/raw/snapshots/`. These files are outside Git.
 
-### Enable a learned model and DuckDB HNSW
+### Generate learned station embeddings
 
-Stop the server with Ctrl+C. Install the default CPU environment and DuckDB's VSS extension. Then copy a matching `data/processed/embeddings/<model>.npz` from a collaborator, or use the Qwen3 build command below to create one for your local catalog. A copied cache saves station embedding time. The first learned query still needs the cache's pinned model checkpoint, which it downloads if missing.
+Run these commands from the project root after fetching or restoring the station catalog above. The default uv environment includes CPU inference. The first build downloads the pinned model checkpoint and encodes each station's metadata.
 
 ```bash
 uv sync --locked
-uv run --locked python -c "import duckdb; duckdb.install_extension('vss')"
-# Run this line only if you need to generate the Qwen3 cache locally.
 uv run --locked -m come_a_little_bit_closer.models.batch --model qwen3
+uv run --locked -m come_a_little_bit_closer.models.inspect
+```
+
+The build writes `data/processed/embeddings/qwen3.npz` and prints the number of stations reused and embedded. The inspection command lists the caches it finds, with their station counts and checkpoint revisions. To build a different cache, use `--model bge-m3`, `--model e5`, `--model embeddinggemma`, or `--model clap`. Each writes `data/processed/embeddings/<model>.npz`. Use `--all` to build all five. A full CPU build can take a long time. [Ampere batch setup](ops/README.md)
+
+You can also copy a matching `<model>.npz` from a collaborator into `data/processed/embeddings/`. The first learned query downloads the pinned checkpoint if it is missing locally. When you update the catalog, run the batch command again. It reuses vectors by station ID and document hash. Use `--no-trust-legacy` to re-embed legacy caches that lack document hashes.
+
+### Start the learned demo
+
+Stop any running instance with Ctrl+C. Install DuckDB VSS to enable HNSW, then start the server with the default CPU environment.
+
+```bash
+uv run --locked python -c "import duckdb; duckdb.install_extension('vss')"
 uv run --locked uvicorn come_a_little_bit_closer.web.app:create_app --factory --host 127.0.0.1 --port 8765
 ```
 
-Choose the learned representation and try `stations around Houston` to see **DuckDB HNSW · approximate** in the embedding ranking. With a genre filter, the main list uses exact cosine over eligible stations, and **Before genre filtering** shows the approximate unfiltered ranking. The first learned search per representation and server process builds the read-only HNSW index in memory from cached vectors for stations in the current catalog. Subsequent searches reuse it. If the VSS extension is unavailable, the server uses exact cosine. Set `CLOSER_USE_HNSW=false` when launching to select exact cosine explicitly. [DuckDB VSS](https://duckdb.org/docs/current/core_extensions/vss)
-
-Build additional caches with `--model bge-m3`, `--model e5`, `--model embeddinggemma`, or `--model clap`, or use `--all`. Builds reuse vectors by station ID and document hash. Use `--no-trust-legacy` to re-embed legacy caches that lack document hashes. Restart the server after refreshing the catalog or embedding files. The drawer shows embedding coverage when the cache only contains some catalog stations. A full build can take a long time on CPU. [Ampere batch setup](ops/README.md)
+Select **Qwen3-Embedding · 0.6B** or the model you built. Set an origin and try `stations around Houston` to see **DuckDB HNSW · approximate** in the embedding ranking. With a genre filter, the main list uses exact cosine over eligible stations, and **Before genre filtering** shows the approximate unfiltered ranking. The first learned search per model builds the read-only HNSW index in memory from cached vectors for stations in the current catalog. The process reuses the index on subsequent searches. If VSS is unavailable, the server uses exact cosine. Set `CLOSER_USE_HNSW=false` when launching to select exact cosine explicitly. Restart the server after refreshing the catalog or embedding caches. The drawer shows coverage for partial caches. [DuckDB VSS](https://duckdb.org/docs/current/core_extensions/vss)
 
 The live demo catalog changes over time. Restore the recorded snapshot and outputs when reproducing a frozen experiment.
 
@@ -53,12 +70,7 @@ PCA and deterministic spherical k-means use the full embedded corpus for the sel
 
 ## Embeddings and hardware
 
-The CPU environment supports all five text encoders. Build one cache with:
-
-```bash
-uv run --locked -m come_a_little_bit_closer.models.batch --model qwen3
-uv run --locked -m come_a_little_bit_closer.models.inspect
-```
+The CPU environment supports all five text encoders. [Generate a cache on CPU](#generate-learned-station-embeddings).
 
 GPU use requires the Ampere dependency selection and the explicit `--ampere` command flag:
 
@@ -103,6 +115,8 @@ uv build --no-sources
 GitHub checks use CPU workers. Spatial checks validate H3 round trips, antimeridian candidates, exact-distance reranking on a tiny fixture, and both GeoJSON files' checksums, coordinate ranges, and ring closure. The model check constructs a one-layer, 16-dimensional random BERT locally and exercises the production tokenizer, encoder, normalization, and artifact round trip without downloading weights. It is an infrastructure fixture, not a semantic baseline.
 
 The repository uses `master` as its base branch. Create feature branches with `git checkout -b feature-name`. API documentation is served at `/docs`. [Frontend contract](src/come_a_little_bit_closer/web/UI_CONTRACT.md), [vendored assets](src/come_a_little_bit_closer/web/static/vendor/ASSETS.md).
+
+The findings plots display recorded values from `tab:h1-h3`, `tab:r1`, and `tab:search2`. The browser reads them from a bundled JSON file. [Paper results](paper/results.tex), [chart data](src/come_a_little_bit_closer/web/static/findings-data.json).
 
 ## Paper and formalization
 

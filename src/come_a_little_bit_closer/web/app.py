@@ -75,6 +75,10 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             context={"result": retrieve(parameters).model_dump()},
         )
 
+    @app.get("/findings", response_class=HTMLResponse)
+    def findings(request: Request) -> HTMLResponse:
+        return templates.TemplateResponse(request=request, name="findings.html")
+
     @app.get("/api/search", response_model=SearchResult)
     def api_search(parameters: Annotated[SearchParameters, Query()]) -> SearchResult:
         return retrieve(parameters)

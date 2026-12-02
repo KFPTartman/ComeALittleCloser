@@ -134,7 +134,24 @@ def test_html_fragments_escape_snapshot_data(
         assert "Rock &lt;script&gt;" not in page.text
         assert "<script>alert(1)</script>" not in fragment.text
         assert "&lt;script&gt;" in fragment.text
+        assert "Rank changes" in fragment.text
+        assert "data-blend-play" in fragment.text
         assert "<!DOCTYPE" not in fragment.text.upper()
+
+
+def test_findings_serves_recorded_results(web_settings: WebSettings) -> None:
+    with TestClient(create_app(web_settings)) as client:
+        assert 'href="/findings"' in client.get("/").text
+        page = client.get("/findings")
+        assert page.status_code == 200
+        assert "LAYERS_V7_CLAIMS.md" in page.text
+        assert "REFLECTED_V1_RESULTS.md" in page.text
+        response = client.get("/static/findings-data.json")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["probes"][0]["smallRandom"] == [19, 72, 134]
+        assert data["reflection"][2]["last"] == [[0.043, 0.051], [0.245, 0.274]]
+        assert data["search"]["models"][0]["spatial"][-1] == 0.223
 
 
 def test_catalog_rejects_different_source_snapshot(web_settings: WebSettings) -> None:

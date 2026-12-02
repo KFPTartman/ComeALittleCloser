@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Research findings · Come A Little Bit Closer</title>
+  <link rel="stylesheet" href="/static/findings.css">
+  <script src="/static/findings.js" defer></script>
+</head>
+<body>
+  <header class="findings-nav">
+    <a href="/">← Radio explorer</a>
+    <a href="https://github.com/afrenkai/ComeALittleCloser/blob/master/paper/results.tex">Paper results ↗</a>
+  </header>
+  <main>
+    <div class="findings-intro">
+      <h1>Where text embeddings<br class="wide-break"> keep geography</h1>
+      <p>Results from held-out experiments on cities and radio search. Compare what a probe can decode, what cosine similarity ranks, and how much the geographic remedy helps.</p>
+      <nav aria-label="Findings sections">
+        <a href="#probes">Layer probes ↓</a>
+        <a href="#cosine">Cosine neighbors ↓</a>
+        <a href="#search-gain">Station search ↓</a>
+      </nav>
+    </div>
+    <p class="findings-error" data-findings-error role="alert" hidden>The chart data could not load. The figures below link to their original result tables.</p>
+
+    <section class="finding" id="probes" aria-labelledby="probe-title">
+      <header class="finding-heading">
+        <div>
+          <h2 id="probe-title">Large decoders locate cities within countries</h2>
+          <p>A country-residual probe predicts a city’s offset from its country centroid. Positive gain means lower location error than the centroid alone.</p>
+        </div>
+        <div class="finding-controls">
+          <label>Held-out split
+            <select data-probe-split>
+              <option value="spatial">Spatial block</option>
+              <option value="random">Random item</option>
+            </select>
+          </label>
+          <label>Population
+            <select data-probe-population>
+              <option value="all">All evaluated cities</option>
+              <option value="small">Smallest population fifth</option>
+            </select>
+          </label>
+        </div>
+      </header>
+      <figure>
+        <div class="finding-legend">
+          <span><i class="tone-a"></i>Decoder</span><span><i class="tone-e"></i>Encoder</span>
+        </div>
+        <div data-probe-plot></div>
+        <figcaption data-probe-caption aria-live="polite">Gain over the country centroid in km. Ranges show the three test seeds at the frozen layer, chosen on validation.</figcaption>
+      </figure>
+      <p class="finding-source">Held-out GeoNames cities · mean pooling · city name and country. <a href="https://github.com/afrenkai/ComeALittleCloser/blob/master/experiments/LAYERS_V7_CLAIMS.md">Layer probe results ↗</a></p>
+    </section>
+
+    <section class="finding" id="cosine" aria-labelledby="cosine-title">
+      <header class="finding-heading">
+        <div>
+          <h2 id="cosine-title">Retrieval tuning makes geography visible to cosine</h2>
+          <p>Within each country, how much closer are the ten cosine neighbors than the average city? The change is largest for e5-mistral with last-token pooling.</p>
+        </div>
+        <div class="finding-controls">
+          <label>Pooling
+            <select data-reflection-pooling>
+              <option value="last">Last token</option>
+              <option value="mean">Mean across tokens</option>
+            </select>
+          </label>
+        </div>
+      </header>
+      <figure>
+        <div class="finding-legend">
+          <span><i class="tone-b"></i>Base</span><span><i class="tone-a"></i>Retrieval tuned</span>
+        </div>
+        <div data-reflection-plot></div>
+        <figcaption>Within-country kNN gain across three test seeds. True-distance ranking reaches 73.3–74.6%. Of 48 paired intervals, 46 were entirely above zero, including all 24 with last-token pooling. The frozen claim required 48 of 48.</figcaption>
+      </figure>
+      <p class="finding-source">Held-out cities · random-item split · raw cosine at the last layer. <a href="https://github.com/afrenkai/ComeALittleCloser/blob/master/experiments/REFLECTED_V1_RESULTS.md">Reflected geography results ↗</a></p>
+    </section>
+
+    <section class="finding" id="search-gain" aria-labelledby="search-title">
+      <header class="finding-heading">
+        <div>
+          <h2 id="search-title">The geographic remedy improves station search</h2>
+          <p>Search gain measures how much closer the top ten are than all eligible stations in the same country and genre. The full remedy combines geographic instructions, layer fusion, and a distance probe.</p>
+        </div>
+        <div class="finding-controls">
+          <label>Held-out split
+            <select data-search-split>
+              <option value="random">Random item</option>
+              <option value="spatial">Spatial block</option>
+            </select>
+          </label>
+        </div>
+      </header>
+      <figure>
+        <div class="finding-legend">
+          <span><i class="tone-b"></i>Plain cosine</span><span><i class="tone-c"></i>Standard use</span>
+          <span><i class="tone-d"></i>Geographic instruction</span><span><i class="tone-a"></i>Full remedy</span>
+          <span><i class="ceiling-mark"></i>True-distance ceiling</span>
+        </div>
+        <div data-search-plot></div>
+        <figcaption data-search-caption aria-live="polite">Search gain measures distance improvement relative to the eligible pool. Only harrier-27B and e5-mistral cleared the frozen all-six-runs rule.</figcaption>
+      </figure>
+      <p class="finding-source">1,105 held-out queries from small-town origins in 17 countries, with 247 mislocated stations removed. <a href="https://github.com/afrenkai/ComeALittleCloser/blob/master/experiments/MODELS_V1_RESULTS.md#verdicts-station-search-on-fresh-origins-with-clean-pools-search-v2-job-3409349-11753">Station search results ↗</a></p>
+    </section>
+
+    <section class="finding-archive" aria-labelledby="validation-title">
+      <h2 id="validation-title">Validation figures</h2>
+      <p>These recorded figures show the experiments behind the layer and location analyses.</p>
+      <ul>
+        <li><a href="https://github.com/afrenkai/ComeALittleCloser/blob/master/docs/figures/layers-v4/where-geography-dies-residual.png">Country-residual gain by layer ↗</a></li>
+        <li><a href="https://github.com/afrenkai/ComeALittleCloser/blob/master/docs/figures/layers-v4/distortion-qwen3-8b.png">Qwen3-8B true-to-predicted city displacement ↗</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
