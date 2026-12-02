@@ -1,5 +1,5 @@
 (() => {
-  const state = { view: "globe", rotation: null, globeZoom: 1, yaw: -.35, pitch: .2, scatterZoom: 1, scatterPanX: 0, scatterPanY: 0, drawerOpen: false, modelId: null };
+  const state = { view: "globe", rotation: null, globeZoom: 1, yaw: -.35, pitch: .2, scatterZoom: 1, scatterPanX: 0, scatterPanY: 0, drawerOpen: false, modelId: null, labels: false };
   const requests = new Map();
   const countryColors = new WeakMap();
   const xhrSequences = new WeakMap();
@@ -80,10 +80,13 @@
     const result = searchResult || { origin: null, geographic_neighbors: [], embedding_neighbors: [], projection: null, model_id: null };
     const canvas = container.querySelector("[data-world-map]"), context = canvas.getContext("2d"), stage = container.querySelector("[data-map-stage]");
     const tooltip = container.querySelector("[data-map-tooltip]"), loading = container.querySelector("[data-map-loading]"), empty = container.querySelector("[data-projection-empty]");
-    const note = container.querySelector("[data-projection-note]"), drawer = container.querySelector("[data-results-drawer]"), rows = Array.from(container.querySelectorAll("[data-station-row]"));
+    const note = container.querySelector("[data-projection-note]"), drawer = container.querySelector("[data-results-drawer]"), rows = container.querySelectorAll("[data-station-row]");
+    const distanceBars = container.querySelectorAll("[data-distance-station]");
+    const labelsButton = container.querySelector("[data-map-labels]");
     const projectionData = result.projection || null;
     const projectionPoints = projectionData ? projectionData.points : [];
     const geographicIds = new Set(result.geographic_neighbors.map((station) => station.station_id)), embeddingIds = new Set(result.embedding_neighbors.map((station) => station.station_id));
+    const neighborIds = new Set([...geographicIds, ...embeddingIds]);
     const stations = new Map();
     projectionPoints.forEach((point) => stations.set(point.station_id, point));
     result.geographic_neighbors.concat(result.embedding_neighbors, result.unfiltered_embedding_neighbors || []).forEach((station) => stations.set(station.station_id, { ...stations.get(station.station_id), ...station }));
@@ -131,6 +134,39 @@
       context.beginPath(); context.arc(x, y, 12, 0, Math.PI * 2); context.strokeStyle = "#f4f6e870"; context.lineWidth = 1; context.stroke();
       context.beginPath(); context.moveTo(x, y - 5); context.lineTo(x + 5, y); context.lineTo(x, y + 5); context.lineTo(x - 5, y); context.closePath(); context.fillStyle = "#ffffef"; context.fill();
     }
+    function stationLabel(station, x, y, color) {
+      const text = station.name.length > 34 ? `${station.name.slice(0, 33)}…` : station.name;
+      context.save(); context.font = "10px Inter, Arial, sans-serif";
+      const paddingX = 5, boxHeight = 16, boxWidth = context.measureText(text).width + paddingX * 2;
+      let boxX = x + 9, boxY = y - boxHeight / 2;
+      if (boxX + boxWidth > width - 6) boxX = x - 9 - boxWidth;
+      boxY = Math.max(6, Math.min(height - boxHeight - 6, boxY));
+      context.beginPath(); context.roundRect(boxX, boxY, boxWidth, boxHeight, 3);
+      context.fillStyle = "#071417e6"; context.fill(); context.strokeStyle = "#ffffff17"; context.lineWidth = 1; context.stroke();
+      context.fillStyle = color; context.textAlign = "left"; context.textBaseline = "middle"; context.fillText(text, boxX + paddingX, boxY + boxHeight / 2 + .5);
+      context.restore();
+    }
+    function labelNeighbors(view) {
+      if (!state.labels) return;
+      const labeled = new Set();
+      result.geographic_neighbors.slice(0, 3).concat(result.embedding_neighbors.slice(0, 3)).forEach((station) => {
+        const merged = stations.get(station.station_id);
+        if (!merged || labeled.has(merged.station_id)) return;
+        labeled.add(merged.station_id);
+        let position;
+        if (view === "globe") {
+          const coordinates = [merged.longitude, merged.latitude];
+          if (!globeVisible(coordinates)) return;
+          const [x, y] = globe(coordinates);
+          position = { x, y };
+        } else {
+          if (typeof merged.z !== "number") return;
+          position = scatterPosition(merged);
+        }
+        if (!position || position.x < 8 || position.x > width - 8 || position.y < 8 || position.y > height - 8) return;
+        stationLabel(merged, position.x, position.y, ringColors[category(merged.station_id)]);
+      });
+    }
     function countryColor(feature) {
       if (countryColors.has(feature)) return countryColors.get(feature);
       const code = feature.properties.ADM0_A3;
@@ -161,13 +197,22 @@
       if (visibleCountries) visibleCountries.features.forEach((feature) => {
         context.beginPath(); path(feature); context.fillStyle = countryColor(feature); context.fill(); context.strokeStyle = "#3b553c9e"; context.lineWidth = state.globeZoom > 8 ? .9 : .55; context.stroke();
       });
+      if (visibleCountries && activeStation) {
+        const active = globeStations.get(activeStation);
+        if (active && active.country_code) visibleCountries.features.forEach((feature) => {
+          if (feature.properties.ISO_A2 !== active.country_code) return;
+          context.beginPath(); path(feature); context.fillStyle = "#f4f6e81a"; context.fill(); context.strokeStyle = "#f4f6e8cc"; context.lineWidth = 1.4; context.stroke();
+        });
+      }
       context.beginPath(); path(sphere); context.strokeStyle = "#b3d0d47d"; context.lineWidth = 1; context.stroke();
       context.restore();
       requestFineCountries();
-      stations.forEach((station, stationId) => {
-        if (!geographicOrigin || category(stationId) === "other") return;
+      if (geographicOrigin) neighborIds.forEach((stationId) => {
+        const station = stations.get(stationId);
+        const active = stationId === activeStation;
         context.beginPath(); path({ type: "LineString", coordinates: [geographicOrigin, [station.longitude, station.latitude]] });
-        context.strokeStyle = stationId === activeStation ? "#f5f3d195" : "#eff4d32c"; context.lineWidth = stationId === activeStation ? 1.3 : .8; context.stroke();
+        context.strokeStyle = active ? ringColors[category(stationId)] : `${ringColors[category(stationId)]}55`;
+        context.lineWidth = active ? 1.5 : .8; context.stroke();
       });
       const foreground = [];
       globeStations.forEach((station, stationId) => {
@@ -182,6 +227,7 @@
       });
       foreground.forEach((point) => marker(point.position[0], point.position[1], ringColors[point.group], point.active ? 5 : 3.4, "#12302a", point.active));
       if (geographicOrigin && globeVisible(geographicOrigin)) originMarker(globe(geographicOrigin));
+      labelNeighbors("globe");
     }
     function drawTriad() {
       const frame = plotFrame(), center = [frame.left + 32, frame.bottom - 20];
@@ -191,6 +237,18 @@
     }
     function drawScatter() {
       if (!projectionData) return;
+      const queryPosition = scatterPosition(projectionData.query);
+      if (queryPosition) {
+        neighborIds.forEach((stationId) => {
+          const point = stations.get(stationId);
+          if (!point || typeof point.z !== "number") return;
+          const position = scatterPosition(point);
+          if (!position) return;
+          const group = category(stationId), active = stationId === activeStation;
+          context.beginPath(); context.moveTo(queryPosition.x, queryPosition.y); context.lineTo(position.x, position.y);
+          context.strokeStyle = active ? "#f5f3d195" : `${ringColors[group]}38`; context.lineWidth = active ? 1.3 : .8; context.stroke();
+        });
+      }
       const projected = projectionPoints.map((station) => ({ station, position: scatterPosition(station) })).filter((point) => point.position && point.position.x > -15 && point.position.x < width + 15 && point.position.y > -15 && point.position.y < height + 15);
       projected.sort((left, right) => left.position.depth - right.position.depth);
       projected.forEach((point) => {
@@ -200,10 +258,11 @@
         const radius = (active ? 5 : group === "other" ? 2 : 3.2) * Math.max(.75, Math.min(1.5, position.perspective));
         marker(position.x, position.y, color, radius, group === "other" ? null : ringColors[group], active);
         context.globalAlpha = 1;
-        hitPoints.push({ station, x: position.x, y: position.y, selected: group !== "other", depth: position.depth });
+        hitPoints.push({ station: stations.get(station.station_id) || station, x: position.x, y: position.y, selected: group !== "other", depth: position.depth });
       });
-      originMarker(scatterPosition(projectionData.query));
+      originMarker(queryPosition);
       drawTriad();
+      labelNeighbors("embedding");
     }
     function draw() {
       drawFrame = null;
@@ -216,12 +275,19 @@
       const bounds = stage.getBoundingClientRect(); width = bounds.width; height = bounds.height;
       const resolution = Math.min(window.devicePixelRatio || 1, 2); canvas.width = Math.round(width * resolution); canvas.height = Math.round(height * resolution); context.setTransform(resolution, 0, 0, resolution, 0, 0); requestDraw();
     }
-    function setActive(stationId) { if (activeStation === stationId) return; activeStation = stationId; rows.forEach((row) => row.classList.toggle("is-active", row.dataset.stationRow === stationId)); requestDraw(); }
+    function setActive(stationId) {
+      if (activeStation === stationId) return;
+      activeStation = stationId;
+      rows.forEach((row) => row.classList.toggle("is-active", row.dataset.stationRow === stationId));
+      distanceBars.forEach((bar) => bar.classList.toggle("is-active", bar.dataset.distanceStation === stationId));
+      requestDraw();
+    }
     function tooltipFor(station, x, y) {
       const group = category(station.station_id), label = group === "shared" ? "Shared neighbor" : group === "geographic" ? "Geographic neighbor" : group === "embedding" ? "Embedding neighbor" : "Station";
       const distance = Number.isFinite(station.distance_km) ? `${station.distance_km.toLocaleString(undefined, { maximumFractionDigits: 1 })} km` : "", similarity = Number.isFinite(station.similarity) ? `cosine ${station.similarity.toFixed(4)}` : "";
       const metrics = [distance, similarity].filter((metric) => metric.length > 0).join(" · ");
-      tooltip.textContent = `${station.name}\n${station.country_code || "—"} · ${label}${metrics ? `\n${metrics}` : ""}`;
+      const genres = Array.isArray(station.genre_tags) && station.genre_tags.length > 0 ? `Genres: ${station.genre_tags.slice(0, 5).join(", ")}` : "";
+      tooltip.textContent = `${station.name}\n${station.country_code || "—"} · ${label}${genres ? `\n${genres}` : ""}${metrics ? `\n${metrics}` : ""}`;
       tooltip.hidden = false; tooltip.style.left = `${Math.max(10, Math.min(width - tooltip.offsetWidth - 10, x + 15))}px`; tooltip.style.top = `${Math.max(10, Math.min(height - tooltip.offsetHeight - 10, y + 15))}px`;
     }
     function nearest(x, y) {
@@ -276,9 +342,23 @@
     function pointerLocation(event) { const bounds = canvas.getBoundingClientRect(); return { x: event.clientX - bounds.left, y: event.clientY - bounds.top }; }
     function beginDrag(point, pan) { return { x: point.x, y: point.y, rotation: state.rotation.slice(), yaw: state.yaw, pitch: state.pitch, panX: state.scatterPanX, panY: state.scatterPanY, pan }; }
     function pinchState() { const points = Array.from(pointers.values()); return { distance: Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y), x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }; }
+    function resetView() {
+      if (state.view === "globe") { state.rotation = geographicOrigin ? [-geographicOrigin[0], -geographicOrigin[1], 0] : [0, -10, 0]; state.globeZoom = 1; }
+      else { state.yaw = -.35; state.pitch = .2; state.scatterZoom = 1; state.scatterPanX = 0; state.scatterPanY = 0; }
+      tooltip.hidden = true; requestDraw();
+    }
+    function toggleLabels() {
+      state.labels = !state.labels; labelsButton.setAttribute("aria-pressed", String(state.labels)); requestDraw();
+    }
+    labelsButton.setAttribute("aria-pressed", String(state.labels));
+    labelsButton.addEventListener("click", toggleLabels);
+    distanceBars.forEach((bar) => {
+      bar.addEventListener("pointerenter", () => setActive(bar.dataset.distanceStation));
+      bar.addEventListener("pointerleave", () => setActive(null));
+    });
     container.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
     container.querySelectorAll("[data-map-zoom]").forEach((button) => button.addEventListener("click", () => zoom(button.dataset.mapZoom === "in" ? 1.5 : 1 / 1.5)));
-    container.querySelector("[data-map-reset]").addEventListener("click", () => { if (state.view === "globe") { state.rotation = geographicOrigin ? [-geographicOrigin[0], -geographicOrigin[1], 0] : [0, -10, 0]; state.globeZoom = 1; } else { state.yaw = -.35; state.pitch = .2; state.scatterZoom = 1; state.scatterPanX = 0; state.scatterPanY = 0; } tooltip.hidden = true; requestDraw(); });
+    container.querySelector("[data-map-reset]").addEventListener("click", resetView);
     container.querySelectorAll("[data-focus-station]").forEach((button) => {
       const station = stations.get(button.dataset.focusStation);
       button.addEventListener("mouseenter", () => setActive(station.station_id)); button.addEventListener("mouseleave", () => setActive(null)); button.addEventListener("focus", () => setActive(station.station_id)); button.addEventListener("blur", () => setActive(null));
@@ -334,6 +414,10 @@
     canvas.addEventListener("wheel", (event) => { event.preventDefault(); const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1; const factor = Math.exp(-event.deltaY * unit * (event.ctrlKey ? .008 : .0015)); zoom(Math.max(.5, Math.min(2, factor)), pointerLocation(event)); }, { passive: false });
     canvas.addEventListener("keydown", (event) => {
       if (["+", "="].includes(event.key)) zoom(1.5); else if (event.key === "-") zoom(1 / 1.5);
+      else if (event.key === "g" || event.key === "G") setView("globe");
+      else if ((event.key === "e" || event.key === "E") && projectionData) setView("embedding");
+      else if (event.key === "l" || event.key === "L") toggleLabels();
+      else if (event.key === "r" || event.key === "R") resetView();
       else if (event.key.startsWith("Arrow")) {
         const horizontal = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0, vertical = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
         if (state.view === "globe") { state.rotation[0] += horizontal * 8 / state.globeZoom; state.rotation[1] = Math.max(-89.99, Math.min(89.99, state.rotation[1] - vertical * 8 / state.globeZoom)); }

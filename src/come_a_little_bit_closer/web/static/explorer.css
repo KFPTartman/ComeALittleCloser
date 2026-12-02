@@ -19,6 +19,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .map-controls { position: absolute; right: 26px; top: 28px; display: flex; gap: 5px; z-index: 5; }
 .map-controls button { width: 31px; height: 31px; background: var(--panel); border: 1px solid var(--line); border-radius: 50%; color: #9bb7b0; font-size: 18px; }
 .map-controls button:hover { background: #26413b; }
+.map-controls button[data-map-labels] { font-size: 11px; letter-spacing: -.03em; }
+.map-controls button[aria-pressed="true"] { background: #27413e; color: #e1efea; }
 .control-bar { display: flex; align-items: center; gap: 16px; position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); z-index: 10; padding: 13px 15px 13px 20px; border: 1px solid #8cb3a52e; border-radius: 9px; background: #0b1c20ed; backdrop-filter: blur(20px); box-shadow: 0 8px 35px #0004; }
 .control-bar label { display: flex; flex-direction: column; gap: 7px; color: #6b8b82; font-size: 9px; }
 .query-field { width: 205px; }
@@ -140,6 +142,20 @@ input::placeholder { color: #4a6b61; }
 .retrieval-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
 .retrieval-metrics dt { color: #91aa9b; font-size: 9px; line-height: 1.5; }
 .retrieval-metrics dd { margin: 4px 0 0; color: #dce7e5; font-size: 16px; font-variant-numeric: tabular-nums; }
+.distance-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 8px; margin: 16px 0 0; color: #a1b9a6; font-size: 9px; }
+.distance-chart figcaption { grid-column: 1 / -1; margin-bottom: 3px; color: #dce7e5; font-size: 11px; }
+.distance-axis, .distance-rank { display: flex; justify-content: space-between; }
+.distance-axis { flex-direction: column; text-align: right; }
+.distance-plot { display: flex; align-items: stretch; height: 58px; border-block: 1px solid var(--line); }
+.distance-pair { display: flex; flex: 1; min-width: 0; align-items: end; justify-content: center; gap: 1px; }
+.distance-bar { width: calc(50% - 1px); max-width: 10px; height: max(2px, var(--distance-height)); opacity: .72; }
+.distance-geographic { background: var(--blue); }
+.distance-embedding { background: var(--orange); }
+.distance-bar.is-active { opacity: 1; box-shadow: 0 0 0 1px #fff; }
+.distance-rank { grid-column: 2; }
+.distance-legend { display: flex; grid-column: 1 / -1; gap: 12px; }
+.distance-legend span:first-child { color: var(--blue); }
+.distance-legend span:last-child { color: var(--orange); }
 .station-tags { margin: 5px 0 0; color: #8ba78f; font-size: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .raw-retrieval { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 14px; }
 @media (max-width: 500px) { .query-field { gap: 6px; } .query-label-row > label { font-size: 9px; } .genre-chip { max-width: 170px; } }

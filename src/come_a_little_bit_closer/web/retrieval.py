@@ -1,3 +1,4 @@
+from heapq import nsmallest
 from threading import Lock
 
 import numpy as np
@@ -39,6 +40,7 @@ from come_a_little_bit_closer.projection.schemas import (
     ProjectionQuery,
 )
 from come_a_little_bit_closer.storage.catalog import StationCatalog
+from come_a_little_bit_closer.storage.vector_index import DuckDBVectorIndex
 from come_a_little_bit_closer.web.metrics import comparison_metrics
 from come_a_little_bit_closer.web.schemas import (
     Neighbor,
@@ -56,13 +58,21 @@ class Retriever:
         self.stations = self.catalog.stations()
         self.catalog_ids = {station.station_id for station in self.stations}
         self.genre_matcher = GenreMatcher(settings.genre_vocabulary_path, self.stations)
-        self.artifacts: dict[str, EmbeddingArtifact] = {}
+        self.corpora: dict[str, EmbeddingMatrix] = {}
         self.artifact_headers: dict[str, tuple[EmbeddingManifest, frozenset[str]]] = {}
         self.encoders: dict[str, ModelEncoder] = {}
         self.projections: dict[str, ProjectionFrame] = {}
         self.cluster_labels: dict[str, dict[str, int]] = {}
         self.cluster_descriptions: dict[str, list[ProjectionCluster]] = {}
+        self.vector_indexes: dict[str, DuckDBVectorIndex | None] = {}
         self.model_lock = Lock()
+
+    def close(self) -> None:
+        with self.model_lock:
+            for index in self.vector_indexes.values():
+                if index is not None:
+                    index.close()
+            self.vector_indexes.clear()
 
     def artifact_header(
         self, model_id: str
@@ -140,7 +150,7 @@ class Retriever:
     ) -> tuple[EmbeddingVector, EmbeddingMatrix]:
         spec = find_model(parameters.model)
         with self.model_lock:
-            if spec.model_id not in self.artifacts:
+            if spec.model_id not in self.encoders:
                 artifact_path = (
                     self.settings.embedding_directory / f"{spec.model_id}.npz"
                 )
@@ -152,63 +162,51 @@ class Retriever:
                     raise ValueError(
                         "Embedding cache uses a different checkpoint revision."
                     )
-                self.artifacts[spec.model_id] = artifact
-            artifact = self.artifacts[spec.model_id]
-            if spec.model_id not in self.encoders:
-                self.encoders[spec.model_id] = create_encoder(
+                station_ids = [stations[position].station_id for position in positions]
+                vectors = artifact.select(station_ids)
+                encoder = create_encoder(
                     artifact.manifest.encoder_settings or spec,
                     artifact.manifest.revision,
                     self.settings.query_device,
                     artifact.manifest.max_sequence_length,
                 )
+                self.corpora[spec.model_id] = vectors
+                self.encoders[spec.model_id] = encoder
             encoder = self.encoders[spec.model_id]
+            vectors = self.corpora[spec.model_id]
         query_text = (
             f"{parameters.query}\nOrigin latitude: {parameters.latitude:.5f}\n"
             f"Origin longitude: {parameters.longitude:.5f}"
         )
-        station_ids = [stations[position].station_id for position in positions]
-        return encoder.query(query_text), artifact.select(station_ids)
+        return encoder.query(query_text), vectors
 
-    def projection_frame(self, model_id: str) -> ProjectionFrame:
-        available_ids = (
-            frozenset()
-            if model_id == "spherical"
-            else self.embedding_station_ids(model_id)
-        )
+    def vector_index(
+        self, model_id: str, positions: list[int], vectors: EmbeddingMatrix
+    ) -> DuckDBVectorIndex | None:
+        if model_id == "spherical" or not self.settings.use_hnsw:
+            return None
+        with self.model_lock:
+            if model_id not in self.vector_indexes:
+                self.vector_indexes[model_id] = DuckDBVectorIndex.build(
+                    positions, vectors
+                )
+            return self.vector_indexes[model_id]
+
+    def projection_frame(
+        self, model_id: str, positions: list[int], vectors: EmbeddingMatrix
+    ) -> ProjectionFrame:
         with self.model_lock:
             if model_id not in self.projections:
-                if model_id == "spherical":
-                    corpus_stations = self.stations
-                    vectors = spherical_vectors(
-                        np.asarray(
-                            [
-                                [
-                                    station.coordinates.latitude,
-                                    station.coordinates.longitude,
-                                ]
-                                for station in corpus_stations
-                            ],
-                            dtype=np.float64,
-                        )
-                    )
-                else:
-                    corpus_stations = [
-                        station
-                        for station in self.stations
-                        if station.station_id in available_ids
-                    ]
-                    vectors = self.artifacts[model_id].select(
-                        [station.station_id for station in corpus_stations]
-                    )
-                self.projections[model_id] = ProjectionFrame(vectors)
+                corpus_stations = [self.stations[position] for position in positions]
+                frame = ProjectionFrame(vectors)
                 labels = cluster_embeddings(vectors, self.settings.projection)
+                descriptions = describe_clusters(corpus_stations, labels)
                 self.cluster_labels[model_id] = {
                     station.station_id: int(labels[position])
                     for position, station in enumerate(corpus_stations)
                 }
-                self.cluster_descriptions[model_id] = describe_clusters(
-                    corpus_stations, labels
-                )
+                self.cluster_descriptions[model_id] = descriptions
+                self.projections[model_id] = frame
             return self.projections[model_id]
 
     def search(self, parameters: SearchParameters) -> SearchResult:
@@ -287,55 +285,77 @@ class Retriever:
             [parameters.latitude, parameters.longitude], dtype=np.float64
         )
         distances = haversine_distances(origin, locations, self.settings.geometry)
-        geographic_order = sorted(
+        geographic_order = nsmallest(
+            parameters.limit,
             candidate_positions,
             key=lambda position: (distances[position], stations[position].station_id),
-        )[: parameters.limit]
-        similarities: ScoreVector | None = None
-        scored_vectors: EmbeddingMatrix | None = None
-        query_vector: EmbeddingVector | None = None
-        if scored_positions is not None:
-            if model.model_id == "spherical":
-                query_vector = spherical_vectors(origin[np.newaxis, :])[0]
-                scored_vectors = spherical_vectors(locations[scored_positions])
-            else:
-                query_vector, scored_vectors = self.model_vectors(
-                    parameters, stations, scored_positions
-                )
-            scored_similarities = cosine_similarities(query_vector, scored_vectors)
-            similarities = np.full(len(stations), -np.inf, dtype=np.float64)
-            for index, position in enumerate(scored_positions):
-                similarities[position] = scored_similarities[index]
-        result.geographic_neighbors = [
-            make_neighbor(stations[position], position, distances, similarities)
-            for position in geographic_order
-        ]
-        result.metrics = comparison_metrics(
-            result.geographic_neighbors, [], [], selection
         )
-        if similarities is None or scored_vectors is None or query_vector is None:
+        if scored_positions is None:
+            result.geographic_neighbors = [
+                make_neighbor(stations[position], position, distances, None)
+                for position in geographic_order
+            ]
+            result.metrics = comparison_metrics(
+                result.geographic_neighbors, [], [], selection
+            )
             result.message = "This model has no usable embedding cache yet. " + (
                 model.description
             )
             return result
-        embedding_order = sorted(
-            candidate_positions,
-            key=lambda position: (
-                -similarities[position],
-                stations[position].station_id,
-            ),
-        )[: parameters.limit]
+
+        if model.model_id == "spherical":
+            query_vector = spherical_vectors(origin[np.newaxis, :])[0]
+            scored_vectors = spherical_vectors(locations)
+        else:
+            query_vector, scored_vectors = self.model_vectors(
+                parameters, stations, scored_positions
+            )
+        index = self.vector_index(model.model_id, scored_positions, scored_vectors)
+        scored_index = {
+            position: vector_row for vector_row, position in enumerate(scored_positions)
+        }
+        raw_candidates = (
+            index.nearest(query_vector, parameters.limit)
+            if index is not None
+            else scored_positions
+        )
+        similarities = np.full(len(stations), -np.inf, dtype=np.float64)
+        same_pool = len(candidate_positions) == len(scored_positions)
+        if index is None or same_pool:
+            similarities[scored_positions] = cosine_similarities(
+                query_vector, scored_vectors
+            )
+        else:
+            score_positions = sorted(set(candidate_positions) | set(raw_candidates))
+            selected_vectors = scored_vectors[
+                [scored_index[position] for position in score_positions]
+            ]
+            similarities[score_positions] = cosine_similarities(
+                query_vector, selected_vectors
+            )
+        unfiltered_order = self.cosine_order(
+            raw_candidates, similarities, parameters.limit
+        )
+        result.unfiltered_embedding_ranking = (
+            "duckdb_hnsw" if index is not None else "exact_cosine"
+        )
+        if selection.source == "none" or (same_pool and index is None):
+            embedding_order = unfiltered_order
+            result.embedding_ranking = result.unfiltered_embedding_ranking
+        else:
+            embedding_order = self.cosine_order(
+                candidate_positions, similarities, parameters.limit
+            )
+            if embedding_order:
+                result.embedding_ranking = "exact_cosine"
+        result.geographic_neighbors = [
+            make_neighbor(stations[position], position, distances, similarities)
+            for position in geographic_order
+        ]
         result.embedding_neighbors = [
             make_neighbor(stations[position], position, distances, similarities)
             for position in embedding_order
         ]
-        unfiltered_order = sorted(
-            scored_positions,
-            key=lambda position: (
-                -similarities[position],
-                stations[position].station_id,
-            ),
-        )[: parameters.limit]
         result.unfiltered_embedding_neighbors = [
             make_neighbor(stations[position], position, distances, similarities)
             for position in unfiltered_order
@@ -351,14 +371,12 @@ class Retriever:
             if geographic_order
             else 0
         )
-        frame = self.projection_frame(parameters.model)
-        scored_index = {
-            position: index for index, position in enumerate(scored_positions)
-        }
-        candidate_vectors = scored_vectors[
+        frame = self.projection_frame(
+            parameters.model, scored_positions, scored_vectors
+        )
+        projected_candidates = frame.projected_corpus[
             [scored_index[position] for position in candidate_positions]
         ]
-        projected_candidates = frame.transform(candidate_vectors)
         projected_query = frame.transform(query_vector[np.newaxis, :])[0]
         geographic_ranks = {
             position: rank + 1 for rank, position in enumerate(geographic_order)
@@ -405,6 +423,18 @@ class Retriever:
             ],
         )
         return result
+
+    def cosine_order(
+        self, positions: list[int], similarities: ScoreVector, limit: int
+    ) -> list[int]:
+        return nsmallest(
+            limit,
+            positions,
+            key=lambda position: (
+                -similarities[position],
+                self.stations[position].station_id,
+            ),
+        )
 
 
 def make_neighbor(

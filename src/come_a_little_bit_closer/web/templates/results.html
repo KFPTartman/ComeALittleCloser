@@ -18,11 +18,13 @@
     <button type="button" data-map-zoom="in" aria-label="Zoom in">+</button>
     <button type="button" data-map-zoom="out" aria-label="Zoom out">−</button>
     <button type="button" data-map-reset aria-label="Reset view">↺</button>
+    <button type="button" data-map-labels aria-label="Toggle top station labels" title="Station labels (L)" aria-pressed="false">Aa</button>
     <details class="view-info">
       <summary aria-label="View information" title="View information">i</summary>
       <div class="info-popover">
         <h2 data-view-label>Geographic space</h2>
         <p data-view-help>Orthographic projection · Natural Earth.</p>
+        <p class="map-shortcuts">Keys: G globe · E embedding · L labels · R reset · +/− zoom · arrows rotate or pan.</p>
         <p class="projection-note" data-projection-note hidden></p>
         {% if result and not result.is_learned %}
         <p>Coordinate control: unit-coordinate cosine agrees with Haversine up to ties and numerical precision.</p>
@@ -68,10 +70,38 @@
         <div><dt>Extra distance</dt><dd>{{ "{:,.0f}".format(result.metrics.excess_distance_km) }} km</dd></div>
         {% endif %}
       </dl>
+      {% if result.geographic_neighbors and result.embedding_neighbors %}
+      {% set distances = result.geographic_neighbors + result.embedding_neighbors %}
+      {% set maximum = ([1] + distances|map(attribute='distance_km')|list)|max %}
+      <figure class="distance-chart">
+        <figcaption>Distance from origin by rank</figcaption>
+        <div class="distance-axis" aria-hidden="true"><span>{{ "{:,.1f}".format(maximum) }} km</span><span>0</span></div>
+        <div class="distance-plot" aria-hidden="true">
+          {% for geographic in result.geographic_neighbors %}
+          {% set rank = loop.index %}
+          {% set embedding = result.embedding_neighbors[loop.index0] %}
+          <div class="distance-pair">
+            {% for station, kind in [(geographic, 'geographic'), (embedding, 'embedding')] %}
+            {% if station %}
+            <span class="distance-bar distance-{{ kind }}" data-distance-station="{{ station.station_id }}"
+                  style="--distance-height: {{ "%.4f"|format(100 * station.distance_km / maximum) }}%"
+                  title="{{ kind|capitalize }} #{{ rank }} · {{ station.name }} · {{ "{:,.1f}".format(station.distance_km) }} km"></span>
+            {% endif %}
+            {% endfor %}
+          </div>
+          {% endfor %}
+        </div>
+        <div class="distance-rank" aria-hidden="true"><span>Rank 1</span>{% if result.geographic_neighbors|length > 1 %}<span>{{ result.geographic_neighbors|length }}</span>{% endif %}</div>
+        <div class="distance-legend" aria-hidden="true"><span>Geographic</span><span>Embedding</span></div>
+      </figure>
+      {% endif %}
       <div class="rankings">
         {% for neighbors, label, kind, mean_distance in [(result.geographic_neighbors, 'Geographic', 'geographic', result.metrics.geographic_mean_distance_km), (result.embedding_neighbors, 'Embedding', 'embedding', result.metrics.embedding_mean_distance_km)] %}
         <section class="ranking-panel ranking-{{ kind }}">
           <h3>{{ label }} <span>{% if kind == 'geographic' %}KM{% else %}COSINE / KM{% endif %}</span></h3>
+          {% if kind == 'embedding' and result.is_learned and result.embedding_ranking %}
+          <p class="ranking-distance">{{ 'DuckDB HNSW · approximate' if result.embedding_ranking == 'duckdb_hnsw' else 'Exact cosine' }}</p>
+          {% endif %}
           {% if mean_distance is not none %}<p class="ranking-distance">Mean {{ "{:,.0f}".format(mean_distance) }} km</p>{% endif %}
           {{ station_list(neighbors, kind) }}
         </section>
@@ -80,6 +110,7 @@
       {% if result.is_learned and result.genre and result.unfiltered_embedding_neighbors %}
       <details class="raw-retrieval">
         <summary>Before genre filtering</summary>
+        <p class="ranking-distance">{{ 'DuckDB HNSW · approximate' if result.unfiltered_embedding_ranking == 'duckdb_hnsw' else 'Exact cosine' }}</p>
         {{ station_list(result.unfiltered_embedding_neighbors, 'embedding') }}
       </details>
       {% endif %}

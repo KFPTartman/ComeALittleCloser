@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,12 +12,15 @@ from come_a_little_bit_closer.projection.schemas import (
 )
 from come_a_little_bit_closer.storage.schemas import DatabaseSettings
 
+type EmbeddingRanking = Literal["exact_cosine", "duckdb_hnsw"]
+
 
 class WebSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CLOSER_", env_nested_delimiter="__")
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     embedding_directory: Path = Path("data/processed/embeddings")
     query_device: str = "cpu"
+    use_hnsw: bool = True
     refresh_catalog: bool = True
     genre_vocabulary_path: Path = Path("data/musicbrainz-genres.json")
     geometry: GeometrySettings = Field(default_factory=GeometrySettings)
@@ -77,6 +81,8 @@ class SearchResult(BaseModel):
     geographic_neighbors: list[Neighbor]
     embedding_neighbors: list[Neighbor]
     unfiltered_embedding_neighbors: list[Neighbor] = Field(default_factory=list)
+    embedding_ranking: EmbeddingRanking | None = None
+    unfiltered_embedding_ranking: EmbeddingRanking | None = None
     metrics: RetrievalMetrics = Field(default_factory=RetrievalMetrics)
     model_available: bool
     message: str | None = None
