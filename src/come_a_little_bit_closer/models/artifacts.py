@@ -22,9 +22,22 @@ def validate_embeddings(
         raise ValueError("Station identifiers do not match the manifest count.")
     if len(set(station_ids)) != len(station_ids) or not np.isfinite(embeddings).all():
         raise ValueError("Embedding artifacts require unique IDs and finite vectors.")
+    if manifest.document_hashes and len(manifest.document_hashes) != len(station_ids):
+        raise ValueError("Document hashes must align with station identifiers.")
     norms = np.linalg.norm(embeddings, axis=1)
     if not np.allclose(norms, 1.0, atol=1e-5):
         raise ValueError("Embedding artifacts must contain unit-normalized vectors.")
+
+
+def read_artifact_manifest(
+    artifact_path: Path,
+) -> tuple[EmbeddingManifest, list[str]]:
+    with np.load(artifact_path, allow_pickle=False) as archive:
+        manifest = EmbeddingManifest.model_validate_json(
+            str(archive["manifest"].item())
+        )
+        station_ids: list[str] = archive["station_ids"].tolist()
+    return manifest, station_ids
 
 
 @jaxtyped(typechecker=beartype)
@@ -62,6 +75,12 @@ class EmbeddingArtifact:
         self.positions = {
             station_id: position for position, station_id in enumerate(self.station_ids)
         }
+        self.document_hashes: dict[str, str] = {}
+        if self.manifest.document_hashes:
+            for position, station_id in enumerate(self.station_ids):
+                self.document_hashes[station_id] = self.manifest.document_hashes[
+                    position
+                ]
         validate_embeddings(self.station_ids, self.embeddings, self.manifest)
 
     @jaxtyped(typechecker=beartype)
@@ -69,3 +88,17 @@ class EmbeddingArtifact:
         return self.embeddings[
             [self.positions[station_id] for station_id in station_ids]
         ]
+
+    @jaxtyped(typechecker=beartype)
+    def reusable_ids(
+        self, document_hashes: dict[str, str], trust_legacy: bool
+    ) -> set[str]:
+        reusable: set[str] = set()
+        for station_id in self.station_ids:
+            stored_hash = self.document_hashes.get(station_id)
+            if stored_hash is None:
+                if trust_legacy:
+                    reusable.add(station_id)
+            elif stored_hash == document_hashes.get(station_id):
+                reusable.add(station_id)
+        return reusable

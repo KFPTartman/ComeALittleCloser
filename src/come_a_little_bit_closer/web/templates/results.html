@@ -52,6 +52,14 @@
         {% if result.genre_selection.source == 'query' %}From query: {{ result.genre }}{% elif result.genre_selection.source == 'filter' %}Station tag: {{ result.genre }}{% else %}All stations · no genre detected{% endif %}
       </p>
       {% if result.message %}<p class="method-note">{{ result.message }}</p>{% endif %}
+      {% if result.is_learned and result.embedded_stations < result.catalog_stations %}
+      <p class="method-note">
+        Embeddings cover {{ "{:,}".format(result.embedded_stations) }} of
+        {{ "{:,}".format(result.catalog_stations) }} catalog stations. The rest
+        appear on the globe but not in this comparison; refresh them with the
+        incremental embedding command.
+      </p>
+      {% endif %}
       <dl class="retrieval-metrics">
         {% if result.is_learned and result.metrics.unfiltered_genre_precision_at_k is not none %}
         <div><dt>Unfiltered genre match</dt><dd>{{ "%.0f"|format(result.metrics.unfiltered_genre_precision_at_k * 100) }}%</dd></div>

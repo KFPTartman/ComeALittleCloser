@@ -34,6 +34,8 @@ class ModelStatus(BaseModel):
     label: str
     available: bool
     description: str
+    embedded_stations: int = 0
+    catalog_stations: int = 0
 
 
 class InferenceSettings(BaseModel):
@@ -42,6 +44,8 @@ class InferenceSettings(BaseModel):
     device: str = "cpu"
     batch_size: int = Field(default=32, ge=1)
     max_sequence_length: int = Field(default=256, ge=32)
+    incremental: bool = True
+    trust_legacy: bool = True
 
 
 class EmbeddingManifest(BaseModel):
@@ -53,6 +57,7 @@ class EmbeddingManifest(BaseModel):
     dimensions: int = Field(gt=0)
     created_at: str
     document_format: str = "station-metadata-explicit-coordinates-v1"
+    document_hashes: list[str] = Field(default_factory=list)
     normalized: bool = True
     max_sequence_length: int
     sentence_transformers_version: str
