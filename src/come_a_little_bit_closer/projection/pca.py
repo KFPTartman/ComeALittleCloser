@@ -36,10 +36,10 @@ class ProjectionFrame:
             if total_variance > 0
             else [0.0, 0.0, 0.0]
         )
-        projected_corpus = centered @ self.basis
-        self.center: ProjectionVector = projected_corpus.mean(axis=0)
+        self.projected_corpus: ProjectionMatrix = centered @ self.basis
+        self.center: ProjectionVector = self.projected_corpus.mean(axis=0)
         self.radius = float(
-            np.linalg.norm(projected_corpus - self.center, axis=1).max()
+            np.linalg.norm(self.projected_corpus - self.center, axis=1).max()
         )
 
     @jaxtyped(typechecker=beartype)

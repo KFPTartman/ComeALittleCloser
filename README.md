@@ -4,31 +4,48 @@ A radio explorer and research codebase comparing geographic and embedding neighb
 
 **Team progress (2026-11-04):** see [docs/PROGRESS.md](docs/PROGRESS.md) for a plain-language summary of the layer-wise probe, reflected-geography and fix results (each frozen and tested once on held-out cities), the fix's baselines, the fresh-towns test (frozen and tested once on 32,148 new towns), figures, and next steps.
 
-## Run locally
+## Run the demo on a new machine
 
-Run commands from the project root with Python 3.12 and uv. Plain `uv sync` and `uv run` select the CPU environment. The `cpu` and `ampere` extras are mutually exclusive; the default `cpu` dependency group activates the CPU extra.
+### Start with the globe and coordinate control
 
-Restore the frozen Radio Browser file to `data/raw/radio-browser-geolocated.json` to use existing experiment artifacts. For a new catalog, refresh from the live Radio Browser API:
+Install Git and uv. The commands fetch Python 3.12 and a live station catalog. The coordinate control runs on a CPU and needs no model weights. [uv installation](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```bash
-uv run --locked -m come_a_little_bit_closer.data.radio_browser
-uv run --locked -m come_a_little_bit_closer.models.batch --all
+git clone https://github.com/afrenkai/ComeALittleCloser.git
+cd ComeALittleCloser
+uv python install 3.12
+uv sync --locked --no-group cpu
+uv run --locked --no-group cpu -m come_a_little_bit_closer.data.radio_browser
+uv run --locked --no-group cpu uvicorn come_a_little_bit_closer.web.app:create_app --factory --host 127.0.0.1 --port 8765
+```
+
+Open the [local explorer](http://127.0.0.1:8765/). Enter `nearest rock station`, choose **Spherical coordinates · control**, and click an empty spot on the globe to set the origin. You can also enter latitude `40.73` and longitude `-73.99` under **Origin & filters**, then click **Explore**. The results drawer shows both rankings and their geographic distances by rank. In the coordinate control, the two rankings generally agree. Try **Embedding** to rotate the 3D PCA plot or **Aa** to toggle the top station names. Hover over a bar or station to highlight it across the rankings and active view. Click a station to stream audio from its provider.
+
+For a shared demo catalog, copy `data/processed/stations.duckdb` from a collaborator and skip the live fetch. A standalone snapshot at `data/raw/radio-browser-geolocated.json` also works. The server builds the database on startup when needed. The fetch command saves metadata and a checksum next to the snapshot and backs up an existing snapshot under `data/raw/snapshots/`. These files are outside Git.
+
+### Enable a learned model and DuckDB HNSW
+
+Stop the server with Ctrl+C. Install the default CPU environment and DuckDB's VSS extension. Then copy a matching `data/processed/embeddings/<model>.npz` from a collaborator, or use the Qwen3 build command below to create one for your local catalog. A copied cache saves station embedding time. The first learned query still needs the cache's pinned model checkpoint, which it downloads if missing.
+
+```bash
+uv sync --locked
+uv run --locked python -c "import duckdb; duckdb.install_extension('vss')"
+# Run this line only if you need to generate the Qwen3 cache locally.
+uv run --locked -m come_a_little_bit_closer.models.batch --model qwen3
 uv run --locked uvicorn come_a_little_bit_closer.web.app:create_app --factory --host 127.0.0.1 --port 8765
 ```
 
-Open [localhost:8765](http://127.0.0.1:8765/). The API refresh writes a timestamped backup under `data/raw/snapshots/`, rebuilds the DuckDB catalog, and records the fetch checksum next to the snapshot. Audio always streams directly from the station URLs returned by the API; the local files are metadata and embedding caches.
+Choose the learned representation and try `stations around Houston` to see **DuckDB HNSW · approximate** in the embedding ranking. With a genre filter, the main list uses exact cosine over eligible stations, and **Before genre filtering** shows the approximate unfiltered ranking. The first learned search per representation and server process builds the read-only HNSW index in memory from cached vectors for stations in the current catalog. Subsequent searches reuse it. If the VSS extension is unavailable, the server uses exact cosine. Set `CLOSER_USE_HNSW=false` when launching to select exact cosine explicitly. [DuckDB VSS](https://duckdb.org/docs/current/core_extensions/vss)
 
-Embedding caches are incremental. Each cache stores a document hash per station, so a refresh only embeds stations that are new or whose name, tags, country, or coordinates changed. Run the batch command once per model (`qwen3`, `bge-m3`, `e5`, `embeddinggemma`, `clap`) or pass `--all`. Existing caches without document hashes are reused by station ID; pass `--no-trust-legacy` to re-embed them. Stations without a cache still appear on the globe, and the results drawer reports coverage. A large refresh is a GPU job; see [ops/README.md](ops/README.md) for the Ampere commands.
+Build additional caches with `--model bge-m3`, `--model e5`, `--model embeddinggemma`, or `--model clap`, or use `--all`. Builds reuse vectors by station ID and document hash. Use `--no-trust-legacy` to re-embed legacy caches that lack document hashes. Restart the server after refreshing the catalog or embedding files. The drawer shows embedding coverage when the cache only contains some catalog stations. A full build can take a long time on CPU. [Ampere batch setup](ops/README.md)
 
-The initial globe has no query, origin, or selected model. Enter query text, select a model, and click the globe to set an origin. Station selection starts playback; search preserves the player and selected view. Both views support drag, wheel/trackpad/pinch zoom, and keyboard controls. Embedding view supports Shift/right-drag pan.
-
-A fresh download will differ from the recorded snapshot. The demo reuses cached vectors by station ID and embeds only new or changed stations; frozen experiment artifacts still require their recorded snapshot. Raw snapshots, databases, vectors, and results are excluded from Git.
+The live demo catalog changes over time. Restore the recorded snapshot and outputs when reproducing a frozen experiment.
 
 ## Genre and distance
 
 For `nearest rock station`, the query matcher resolves `rock` against the recorded MusicBrainz vocabulary. Both spatial rankings use the same genre-eligible stations: exact catalog tags after case, spacing, hyphen, and ampersand normalization. Longer genre names take precedence over their substrings. Multiple detected genres require an explicit station tag; a contradictory tag is rejected. The detected genre is shown in the result and recomputed for each query.
 
-The main lists compare Haversine and full-dimensional cosine on that shared candidate pool. Mean distance, excess mean distance, and top-k overlap measure spatial ranking. **Unfiltered genre match** separately measures the fraction of the model's raw top-k stations with matching catalog tags; its raw neighbors are available under **Before genre filtering**. This is a tag agreement measure, not an audio or human relevance judgment.
+The main lists compare Haversine and full-dimensional cosine on that shared candidate pool. Mean distance, excess mean distance, and top-k overlap measure spatial ranking. **Unfiltered genre match** measures the fraction of the model's raw top-k stations with matching catalog tags. Its raw neighbors are available under **Before genre filtering**.
 
 An unrecognized genre is shown as **All stations · no genre detected**. A recognized genre with no candidates produces empty spatial rankings. Matching is lexical; it does not infer taxonomy parents, synonyms, negation, or complex intent. The coordinate control uses unit-coordinate vectors rather than a learned encoder.
 
@@ -85,7 +102,7 @@ uv build --no-sources
 
 GitHub checks use CPU workers. Spatial checks validate H3 round trips, antimeridian candidates, exact-distance reranking on a tiny fixture, and both GeoJSON files' checksums, coordinate ranges, and ring closure. The model check constructs a one-layer, 16-dimensional random BERT locally and exercises the production tokenizer, encoder, normalization, and artifact round trip without downloading weights. It is an infrastructure fixture, not a semantic baseline.
 
-The repository uses `master` as its base branch. Create feature branches with `git checkout -b feature-name`. API documentation is served at `/docs`; the frontend contract is in `web/UI_CONTRACT.md`. Vendored sources, licenses, and checksums are in `web/static/vendor/ASSETS.md`.
+The repository uses `master` as its base branch. Create feature branches with `git checkout -b feature-name`. API documentation is served at `/docs`. [Frontend contract](src/come_a_little_bit_closer/web/UI_CONTRACT.md), [vendored assets](src/come_a_little_bit_closer/web/static/vendor/ASSETS.md).
 
 ## Paper and formalization
 

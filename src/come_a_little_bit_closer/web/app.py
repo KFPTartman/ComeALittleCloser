@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -35,7 +37,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     ]
     web_directory = Path(__file__).parent
     templates = Jinja2Templates(directory=web_directory / "templates")
-    app = FastAPI(title="Come A Little Bit Closer", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            retriever.close()
+
+    app = FastAPI(title="Come A Little Bit Closer", version="0.1.0", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=web_directory / "static"), name="static")
 
     def retrieve(parameters: SearchParameters) -> SearchResult:

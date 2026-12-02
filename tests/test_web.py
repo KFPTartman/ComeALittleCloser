@@ -15,6 +15,7 @@ from come_a_little_bit_closer.models.schemas import (
 )
 from come_a_little_bit_closer.storage.catalog import initialize_catalog, snapshot_sha256
 from come_a_little_bit_closer.storage.schemas import DatabaseSettings
+from come_a_little_bit_closer.storage.vector_index import DuckDBVectorIndex
 from come_a_little_bit_closer.web.app import create_app
 from come_a_little_bit_closer.web.schemas import WebSettings
 
@@ -69,6 +70,7 @@ def test_api_geographic_control_and_input_boundaries(
         assert result["geographic_neighbors"][0]["station_id"] == "across"
         assert result["overlap_at_k"] == 1
         assert result["is_learned"] is False
+        assert result["embedding_ranking"] == "exact_cosine"
         assert client.get("/api/search").status_code == 422
         assert (
             client.get(
@@ -259,6 +261,7 @@ def test_genre_constraint_excludes_nearer_wrong_genre_and_audits_raw_model(
         assert result["geographic_neighbors"][0]["station_id"] == "across"
         assert result["embedding_neighbors"][0]["station_id"] == "across"
         assert result["unfiltered_embedding_neighbors"][0]["station_id"] == "far"
+        assert result["embedding_ranking"] == "exact_cosine"
         assert result["unfiltered_embedding_neighbors"][0]["distance_km"] == 0
         assert result["metrics"]["unfiltered_genre_precision_at_k"] == 0
         assert result["metrics"]["geographic_mean_distance_km"] > 0
@@ -270,6 +273,39 @@ def test_genre_constraint_excludes_nearer_wrong_genre_and_audits_raw_model(
         ).text
         assert "From query: rock" in fragment
         assert "Unfiltered genre match" in fragment
+        assert "Distance from origin by rank" in fragment
+
+
+@pytest.mark.usefixtures("learned_cache")
+def test_duckdb_hnsw_uses_index_in_learned_api(
+    web_settings: WebSettings, query_values: dict[str, str]
+) -> None:
+    index = DuckDBVectorIndex.build([7, 3, 12], np.eye(3))
+    if index is None:
+        pytest.skip("DuckDB VSS is not installed.")
+    try:
+        plan = index.connection.execute(
+            f"EXPLAIN {index.nearest_sql}", [[0.0, 1.0, 0.0], 1]
+        ).fetchone()
+        assert plan is not None and "HNSW_INDEX_SCAN" in plan[1]
+        assert index.nearest(np.array([0.0, 1.0, 0.0]), 1) == [3]
+    finally:
+        index.close()
+    parameters = query_values | {"model": "qwen3", "limit": "1"}
+    with TestClient(create_app(web_settings)) as client:
+        result = client.get("/api/search", params=parameters).json()
+        assert result["embedding_ranking"] == "duckdb_hnsw"
+        assert result["embedding_neighbors"][0]["station_id"] == "far"
+        assert result["embedding_neighbors"][0]["similarity"] == 1
+        filtered = client.get(
+            "/api/search", params=parameters | {"genre": "rock"}
+        ).json()
+        assert filtered["embedding_ranking"] == "exact_cosine"
+        assert filtered["unfiltered_embedding_ranking"] == "duckdb_hnsw"
+    web_settings.use_hnsw = False
+    with TestClient(create_app(web_settings)) as client:
+        exact = client.get("/api/search", params=parameters).json()
+        assert exact["embedding_ranking"] == "exact_cosine"
 
 
 def test_genre_boundaries_ambiguity_and_missing_candidates(
