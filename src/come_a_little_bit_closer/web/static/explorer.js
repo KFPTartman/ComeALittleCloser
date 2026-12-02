@@ -1,5 +1,5 @@
 (() => {
-  const state = { view: "globe", rotation: null, globeZoom: 1, yaw: -.35, pitch: .2, scatterZoom: 1, scatterPanX: 0, scatterPanY: 0, drawerOpen: false, modelId: null, labels: false };
+  const state = { view: "globe", rotation: null, globeZoom: 1, yaw: -.35, pitch: .2, scatterZoom: 1, scatterPanX: 0, scatterPanY: 0, drawerOpen: false, rankShiftsOpen: false, modelId: null, labels: false };
   const requests = new Map();
   const countryColors = new WeakMap();
   const xhrSequences = new WeakMap();
@@ -87,6 +87,7 @@
     const projectionPoints = projectionData ? projectionData.points : [];
     const geographicIds = new Set(result.geographic_neighbors.map((station) => station.station_id)), embeddingIds = new Set(result.embedding_neighbors.map((station) => station.station_id));
     const neighborIds = new Set([...geographicIds, ...embeddingIds]);
+    const trailIds = new Set(result.geographic_neighbors.slice(0, 5).concat(result.embedding_neighbors.slice(0, 5)).map((station) => station.station_id));
     const stations = new Map();
     projectionPoints.forEach((point) => stations.set(point.station_id, point));
     result.geographic_neighbors.concat(result.embedding_neighbors, result.unfiltered_embedding_neighbors || []).forEach((station) => stations.set(station.station_id, { ...stations.get(station.station_id), ...station }));
@@ -99,9 +100,27 @@
     const clusterColors = d3.schemeTableau10;
     const ringColors = { geographic: "#77caff", embedding: "#ffae78", shared: "#ecf2b2", other: "#d7e9cd" };
     const pointers = new Map();
+    const legend = container.querySelector("[data-cluster-legend]");
+    const tradeoffKey = container.querySelector("[data-tradeoff-key]");
+    const searchForm = document.getElementById("search-form");
+    const blendControl = container.querySelector("[data-projection-mix]");
+    const blendInput = blendControl.querySelector("input");
+    const playButton = blendControl.querySelector("[data-blend-play]");
+    const playIcon = playButton.querySelector("span");
+    const shiftPanel = container.querySelector("[data-rank-shifts]");
+    const mapActions = container.querySelectorAll("[data-map-zoom], [data-map-reset], [data-map-labels]");
+    let selectedCluster = null, embeddingScene = null, sceneRequested = false, blend = 1;
+    let playback = null, playbackGoal = 0, rankShifts = null;
+    let tradeoffPlot = null, tradeoffsRequested = false;
     let width = 0, height = 0, countries = null, fineCountries = null, loadingFine = false, activeStation = null, hitPoints = [], drag = null, pinch = null, moved = false, drawFrame = null;
     const globe = d3.geoOrthographic().clipAngle(90).precision(.25), path = d3.geoPath(globe, context), graticule = d3.geoGraticule10();
-    if (drawer) { drawer.open = state.drawerOpen; drawer.addEventListener("toggle", () => { state.drawerOpen = drawer.open; }); }
+    if (drawer) {
+      drawer.open = state.drawerOpen;
+      drawer.addEventListener("toggle", () => {
+        state.drawerOpen = drawer.open;
+        if (state.view === "tradeoffs") requestDraw();
+      });
+    }
 
     function category(stationId) {
       if (geographicIds.has(stationId) && embeddingIds.has(stationId)) return "shared";
@@ -109,19 +128,77 @@
       if (embeddingIds.has(stationId)) return "embedding";
       return "other";
     }
+    function clusterColor(clusterId) {
+      return clusterColors[((clusterId % clusterColors.length) + clusterColors.length) % clusterColors.length];
+    }
+    function clusterVisible(point) {
+      return selectedCluster === null || point.cluster_id === selectedCluster;
+    }
+    function loadTradeoffs() {
+      if (tradeoffsRequested) return;
+      tradeoffsRequested = true;
+      import("./tradeoffs.js").then(({ createTradeoffPlot }) => {
+        if (!canvas.isConnected) return;
+        tradeoffPlot = createTradeoffPlot(
+          projectionPoints, result.geographic_neighbors, result.embedding_neighbors,
+          (stationId) => ringColors[category(stationId)],
+        );
+        requestDraw();
+      }).catch(() => {
+        if (canvas.isConnected && state.view === "tradeoffs") setView("globe");
+      });
+    }
+    function loadEmbeddingScene() {
+      if (sceneRequested) return;
+      sceneRequested = true;
+      const land = cachedJson("/static/vendor/ne_110m_admin_0_countries.geojson").catch(() => null);
+      Promise.all([import("./embedding-scene.js"), land]).then(([{ createEmbeddingScene }, boundaries]) => {
+        if (!canvas.isConnected) return;
+        const routes = Array.from(neighborIds, (stationId) => ({
+          station: stations.get(stationId),
+          color: ringColors[category(stationId)],
+        }));
+        embeddingScene = createEmbeddingScene(stage, projectionPoints, clusterColor, pointVector, boundaries, result.origin, routes);
+        if (embeddingScene && state.view !== "embedding") embeddingScene.hide();
+        blendControl.hidden = !embeddingScene?.hasGlobe || state.view !== "embedding";
+        requestDraw();
+      }).catch(() => requestDraw());
+    }
     function globeVisible(coordinates) { return d3.geoDistance([-state.rotation[0], -state.rotation[1]], coordinates) < Math.PI / 2 - .00001; }
     function plotFrame() { return { left: 35, right: width - 35, top: 100, bottom: Math.max(190, height - (width < 800 ? 210 : 160)) }; }
     function scatterCenter() { const frame = plotFrame(); return [width / 2 + state.scatterPanX * width, (frame.top + frame.bottom) / 2 + state.scatterPanY * height]; }
-    function rotateVector(vector) {
-      const yawCos = Math.cos(state.yaw), yawSin = Math.sin(state.yaw), pitchCos = Math.cos(state.pitch), pitchSin = Math.sin(state.pitch);
+    function scatterScale() { const frame = plotFrame(); return Math.min(frame.right - frame.left, frame.bottom - frame.top) * .44 * state.scatterZoom; }
+    function viewAngles(amount = blend) {
+      if (amount === 1 || !result.origin) return [state.yaw, state.pitch];
+      const radians = Math.PI / 180;
+      return [
+        state.yaw + (1 - amount) * (.35 - result.origin.longitude * radians),
+        state.pitch + (1 - amount) * (result.origin.latitude * radians - .2),
+      ];
+    }
+    function rotateVector(vector, amount = blend) {
+      const [yaw, pitch] = viewAngles(amount);
+      const yawCos = Math.cos(yaw), yawSin = Math.sin(yaw), pitchCos = Math.cos(pitch), pitchSin = Math.sin(pitch);
       const x = yawCos * vector[0] + yawSin * vector[2], z = -yawSin * vector[0] + yawCos * vector[2];
       return [x, pitchCos * vector[1] - pitchSin * z, pitchSin * vector[1] + pitchCos * z];
     }
-    function scatterPosition(point) {
-      const rotated = rotateVector([(point.x - frameCenter.x) / frameRadius, (point.y - frameCenter.y) / frameRadius, (point.z - frameCenter.z) / frameRadius]);
+    function pointVector(point, location = point, amount = blend) {
+      const embedded = [(point.x - frameCenter.x) / frameRadius, (point.y - frameCenter.y) / frameRadius, (point.z - frameCenter.z) / frameRadius];
+      if (amount === 1) return embedded;
+      const latitude = location.latitude * Math.PI / 180, longitude = location.longitude * Math.PI / 180;
+      const horizontal = 1.012 * Math.cos(latitude);
+      return [
+        amount * embedded[0] + (1 - amount) * horizontal * Math.sin(longitude),
+        amount * embedded[1] + (1 - amount) * 1.012 * Math.sin(latitude),
+        amount * embedded[2] + (1 - amount) * horizontal * Math.cos(longitude),
+      ];
+    }
+    function scatterPosition(point, location = point, amount = blend) {
+      const rotated = rotateVector(pointVector(point, location, amount), amount);
+      if (amount === 0 && rotated[2] < 1 / 3.4) return null;
       const depth = 3.4 - rotated[2];
       if (depth <= .15) return null;
-      const perspective = 3.4 / depth, frame = plotFrame(), center = scatterCenter(), scale = Math.min(frame.right - frame.left, frame.bottom - frame.top) * .44 * state.scatterZoom;
+      const perspective = 3.4 / depth, center = scatterCenter(), scale = scatterScale();
       return { x: center[0] + rotated[0] * scale * perspective, y: center[1] - rotated[1] * scale * perspective, depth: rotated[2], perspective };
     }
     function marker(x, y, color, radius, ring = null, active = false) {
@@ -160,7 +237,7 @@
           const [x, y] = globe(coordinates);
           position = { x, y };
         } else {
-          if (typeof merged.z !== "number") return;
+          if (typeof merged.z !== "number" || !clusterVisible(merged)) return;
           position = scatterPosition(merged);
         }
         if (!position || position.x < 8 || position.x > width - 8 || position.y < 8 || position.y > height - 8) return;
@@ -235,40 +312,101 @@
       context.font = "9px Arial, sans-serif";
       axes.forEach((axis) => { const rotated = rotateVector(axis.vector), x = center[0] + rotated[0] * 29, y = center[1] - rotated[1] * 29; context.beginPath(); context.moveTo(center[0], center[1]); context.lineTo(x, y); context.strokeStyle = axis.color; context.lineWidth = 1.4; context.stroke(); context.fillStyle = axis.color; context.textAlign = rotated[0] < 0 ? "right" : "left"; context.fillText(axis.label, x + (rotated[0] < 0 ? -5 : 5), y + 3); });
     }
+    function drawMotionTrails() {
+      if (!playback || Math.abs(blend - playback.from) < .003) return;
+      const tail = blend - Math.sign(blend - playback.from) * Math.min(.32, Math.abs(blend - playback.from));
+      context.save();
+      context.lineCap = "round";
+      for (const stationId of new Set([...trailIds, activeStation])) {
+        const station = stations.get(stationId);
+        if (!station || typeof station.z !== "number" || !clusterVisible(station)) continue;
+        const highlighted = stationId === activeStation;
+        const color = ringColors[category(stationId)];
+        context.strokeStyle = color;
+        context.shadowColor = color;
+        context.shadowBlur = highlighted ? 8 : 3;
+        let previous = scatterPosition(station, station, tail);
+        for (let step = 1; step <= 8; step++) {
+          const progress = step / 8;
+          const position = scatterPosition(station, station, tail + (blend - tail) * progress);
+          if (previous && position) {
+            context.globalAlpha = progress ** 2 * (highlighted ? .95 : .68);
+            context.lineWidth = .6 + progress * (highlighted ? 2.6 : 1.6);
+            context.beginPath();
+            context.moveTo(previous.x, previous.y);
+            context.lineTo(position.x, position.y);
+            context.stroke();
+          }
+          previous = position;
+        }
+      }
+      context.restore();
+    }
     function drawScatter() {
       if (!projectionData) return;
-      const queryPosition = scatterPosition(projectionData.query);
-      if (queryPosition) {
+      if (embeddingScene) {
+        const [centerX, centerY] = scatterCenter();
+        const [yaw, pitch] = viewAngles();
+        embeddingScene.draw({ width, height, centerX, centerY, scale: scatterScale(), yaw, pitch, selectedCluster, mix: blend, activeStation });
+      }
+      const queryPosition = scatterPosition(projectionData.query, result.origin);
+      if (queryPosition && blend > 0) {
+        context.globalAlpha = blend;
         neighborIds.forEach((stationId) => {
           const point = stations.get(stationId);
-          if (!point || typeof point.z !== "number") return;
+          if (!point || typeof point.z !== "number" || !clusterVisible(point)) return;
           const position = scatterPosition(point);
           if (!position) return;
           const group = category(stationId), active = stationId === activeStation;
           context.beginPath(); context.moveTo(queryPosition.x, queryPosition.y); context.lineTo(position.x, position.y);
           context.strokeStyle = active ? "#f5f3d195" : `${ringColors[group]}38`; context.lineWidth = active ? 1.3 : .8; context.stroke();
         });
+        context.globalAlpha = 1;
       }
-      const projected = projectionPoints.map((station) => ({ station, position: scatterPosition(station) })).filter((point) => point.position && point.position.x > -15 && point.position.x < width + 15 && point.position.y > -15 && point.position.y < height + 15);
+      drawMotionTrails();
+      const overlayPoints = playback
+        ? Array.from(new Set([...neighborIds, activeStation]), (stationId) => stations.get(stationId))
+          .filter((station) => station && typeof station.z === "number")
+        : projectionPoints;
+      const projected = overlayPoints.filter(clusterVisible).map((station) => ({ station, position: scatterPosition(station) })).filter((point) => point.position && point.position.x > -15 && point.position.x < width + 15 && point.position.y > -15 && point.position.y < height + 15);
       projected.sort((left, right) => left.position.depth - right.position.depth);
       projected.forEach((point) => {
         const station = point.station, position = point.position, group = category(station.station_id), active = station.station_id === activeStation;
-        const color = clusterColors[((station.cluster_id % clusterColors.length) + clusterColors.length) % clusterColors.length];
+        hitPoints.push({ station: stations.get(station.station_id) || station, x: position.x, y: position.y, selected: group !== "other", depth: position.depth });
+        if (embeddingScene && group === "other" && !active) return;
+        const color = clusterColor(station.cluster_id);
         context.globalAlpha = active || group !== "other" ? 1 : Math.max(.4, Math.min(.9, .67 + position.depth * .18));
         const radius = (active ? 5 : group === "other" ? 2 : 3.2) * Math.max(.75, Math.min(1.5, position.perspective));
         marker(position.x, position.y, color, radius, group === "other" ? null : ringColors[group], active);
         context.globalAlpha = 1;
-        hitPoints.push({ station: stations.get(station.station_id) || station, x: position.x, y: position.y, selected: group !== "other", depth: position.depth });
       });
       originMarker(queryPosition);
-      drawTriad();
+      if (blend > 0) drawTriad();
       labelNeighbors("embedding");
+    }
+    function drawTradeoffs() {
+      if (!tradeoffPlot) return;
+      const desktopDrawer = width >= 800 && drawer?.open;
+      const drawerTop = width < 800 && drawer && !drawer.open
+        ? drawer.getBoundingClientRect().top : Infinity;
+      const margin = width < 500 ? 48 : 82;
+      const frame = {
+        left: margin,
+        top: width < 500 ? 108 : 133,
+        right: desktopDrawer ? drawer.offsetLeft - 28 : width - 29,
+        bottom: Math.min(drawerTop, searchForm.getBoundingClientRect().top) - 50,
+      };
+      if (frame.bottom > frame.top && frame.right > frame.left) {
+        hitPoints = tradeoffPlot.draw(context, frame, activeStation, stations);
+      }
     }
     function draw() {
       drawFrame = null;
       if (!canvas.isConnected || !width || !height) return;
       context.clearRect(0, 0, width, height); hitPoints = [];
-      if (state.view === "globe") drawGlobe(); else drawScatter();
+      if (state.view === "globe") drawGlobe();
+      else if (state.view === "embedding") drawScatter();
+      else drawTradeoffs();
     }
     function requestDraw() { if (drawFrame === null) drawFrame = requestAnimationFrame(draw); }
     function resize() {
@@ -280,6 +418,7 @@
       activeStation = stationId;
       rows.forEach((row) => row.classList.toggle("is-active", row.dataset.stationRow === stationId));
       distanceBars.forEach((bar) => bar.classList.toggle("is-active", bar.dataset.distanceStation === stationId));
+      rankShifts?.draw(stationId);
       requestDraw();
     }
     function tooltipFor(station, x, y) {
@@ -287,7 +426,11 @@
       const distance = Number.isFinite(station.distance_km) ? `${station.distance_km.toLocaleString(undefined, { maximumFractionDigits: 1 })} km` : "", similarity = Number.isFinite(station.similarity) ? `cosine ${station.similarity.toFixed(4)}` : "";
       const metrics = [distance, similarity].filter((metric) => metric.length > 0).join(" · ");
       const genres = Array.isArray(station.genre_tags) && station.genre_tags.length > 0 ? `Genres: ${station.genre_tags.slice(0, 5).join(", ")}` : "";
-      tooltip.textContent = `${station.name}\n${station.country_code || "—"} · ${label}${genres ? `\n${genres}` : ""}${metrics ? `\n${metrics}` : ""}`;
+      const ranks = [
+        station.geographic_rank && `Geographic #${station.geographic_rank}`,
+        station.embedding_rank && `Embedding #${station.embedding_rank}`,
+      ].filter(Boolean).join(" · ");
+      tooltip.textContent = `${station.name}\n${station.country_code || "—"} · ${label}${ranks ? `\n${ranks}` : ""}${genres ? `\n${genres}` : ""}${metrics ? `\n${metrics}` : ""}`;
       tooltip.hidden = false; tooltip.style.left = `${Math.max(10, Math.min(width - tooltip.offsetWidth - 10, x + 15))}px`; tooltip.style.top = `${Math.max(10, Math.min(height - tooltip.offsetHeight - 10, y + 15))}px`;
     }
     function nearest(x, y) {
@@ -296,20 +439,154 @@
       return closest;
     }
     function setView(view) {
+      if (view === "tradeoffs" && !projectionPoints.length) view = "globe";
       state.view = view;
       container.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === view)));
-      const embedding = view === "embedding";
-      container.querySelector("[data-view-label]").textContent = embedding ? "3D embedding space" : "Geographic space";
-      container.querySelector("[data-view-help]").textContent = embedding ? "Drag to orbit; Shift-drag or right-drag to pan. Scroll or pinch to zoom." : "Orthographic globe with Natural Earth country boundaries. Schematic natural land palette; country shapes are unmodified.";
-      empty.hidden = !embedding || Boolean(projectionData); loading.hidden = embedding || Boolean(countries); note.hidden = !embedding || !projectionData;
-      const legend = container.querySelector("[data-cluster-legend]"); legend.replaceChildren(); legend.hidden = !embedding || !projectionData;
-      if (embedding && projectionData) {
-        const variance = projectionData.explained_variance_ratio.reduce((sum, value) => sum + value, 0) * 100;
-        note.textContent = `${projectionData.description} · ${variance.toFixed(1)}% variance in 3D. Projection can distort distances; retrieval uses full embeddings. Colors show full-dimensional k-means groups, with metadata-derived labels.`;
-        projectionData.clusters.forEach((cluster) => { const item = document.createElement("span"), swatch = document.createElement("i"), label = document.createElement("span"); swatch.style.backgroundColor = clusterColors[((cluster.cluster_id % clusterColors.length) + clusterColors.length) % clusterColors.length]; label.textContent = cluster.label; item.append(swatch, label); legend.append(item); });
+      const embedding = view === "embedding", tradeoffs = view === "tradeoffs";
+      if (!embedding) pauseTransition();
+      container.dataset.activeView = view;
+      container.querySelector("[data-view-label]").textContent = {
+        globe: "Geographic space", embedding: "3D embedding space", tradeoffs: "Distance versus cosine similarity",
+      }[view];
+      container.querySelector("[data-view-help]").textContent = {
+        globe: "Orthographic globe with Natural Earth country boundaries.",
+        embedding: "Drag to orbit. Shift-drag or right-drag to pan. Scroll or pinch to zoom.",
+        tradeoffs: "Look in the upper right for distant stations with high similarity. The distance axis uses a symmetric log scale. Dashed lines mark the farthest geographic neighbor and the lowest cosine among embedding neighbors.",
+      }[view];
+      container.querySelector("[data-map-shortcuts]").hidden = tradeoffs;
+      empty.hidden = !embedding || Boolean(projectionData); loading.hidden = view !== "globe" || Boolean(countries); note.hidden = !embedding || !projectionData;
+      legend.hidden = !embedding || !projectionData;
+      tradeoffKey.hidden = !tradeoffs;
+      blendControl.hidden = !embedding || !embeddingScene?.hasGlobe;
+      mapActions.forEach((action) => { action.hidden = tradeoffs; });
+      if (!embedding && embeddingScene) embeddingScene.hide();
+      if (tradeoffs) {
+        if (width < 800 && drawer) drawer.open = false;
+        loadTradeoffs();
       }
-      canvas.setAttribute("aria-label", embedding ? "Interactive three-dimensional PCA projection of actual embeddings. Drag or arrow keys to orbit, Shift-drag or right-drag to pan, scroll or pinch to zoom." : "Interactive orthographic globe. Drag to rotate, click a station to listen, click the visible globe to set origin, scroll or pinch to zoom.");
+      if (embedding && projectionData) {
+        loadEmbeddingScene();
+        const variance = projectionData.explained_variance_ratio.reduce((sum, value) => sum + value, 0) * 100;
+        note.textContent = `${projectionData.description} · ${variance.toFixed(1)}% variance in 3D.`;
+      }
+      canvas.setAttribute("aria-label", {
+        globe: "Interactive orthographic globe. Drag to rotate. Click an empty spot to set the origin.",
+        embedding: "Interactive three-dimensional PCA projection. Drag or use arrow keys to orbit.",
+        tradeoffs: "Scatter plot of geographic distance versus cosine similarity. Hover over a station for details or click it to listen. The results drawer lists the ranked stations.",
+      }[view]);
+      canvas.style.cursor = tradeoffs ? "default" : "";
+      moved = false;
       tooltip.hidden = true; requestDraw();
+    }
+    function setBlend(amount) {
+      blend = amount;
+      const percent = Math.round(100 * amount);
+      blendInput.value = String(percent);
+      const description = percent === 0 ? "Geography" : percent === 100 ? "Embedding" : `${percent}% embedding`;
+      blendInput.setAttribute("aria-valuetext", description);
+      tooltip.hidden = true;
+      requestDraw();
+    }
+    function setPlayButton(playing) {
+      playButton.dataset.playing = String(playing);
+      playButton.title = playing ? "Pause transition" : "Play transition";
+      playButton.setAttribute("aria-label", `${playing ? "Pause" : "Play"} geography–embedding transition`);
+      playIcon.textContent = playing ? "Ⅱ" : "▶";
+    }
+    function pauseTransition() {
+      if (!playback) return;
+      cancelAnimationFrame(playback.frame);
+      playback = null;
+      setPlayButton(false);
+      requestDraw();
+    }
+    function playTransition() {
+      if (playback) {
+        pauseTransition();
+        return;
+      }
+      if (blend === 1) playbackGoal = 0;
+      if (blend === 0) playbackGoal = 1;
+      const session = { from: blend, frame: null };
+      const destination = playbackGoal;
+      const duration = Math.max(500, 3600 * Math.abs(destination - session.from));
+      const startsAt = performance.now();
+      playback = session;
+      setPlayButton(true);
+      function step(now) {
+        if (playback !== session) return;
+        const progress = Math.max(0, Math.min(1, (now - startsAt) / duration));
+        setBlend(progress === 1
+          ? destination
+          : session.from + (destination - session.from) * d3.easeCubicInOut(progress));
+        if (progress === 1) pauseTransition();
+        else session.frame = requestAnimationFrame(step);
+      }
+      session.frame = requestAnimationFrame(step);
+    }
+    playButton.addEventListener("click", playTransition);
+    blendInput.addEventListener("input", () => {
+      const amount = Number(blendInput.value) / 100;
+      pauseTransition();
+      if (amount !== blend) playbackGoal = amount > blend ? 1 : 0;
+      setBlend(amount);
+    });
+    if (shiftPanel) {
+      shiftPanel.open = state.rankShiftsOpen;
+      shiftPanel.addEventListener("toggle", () => {
+        if (shiftPanel.isConnected) state.rankShiftsOpen = shiftPanel.open;
+      });
+      import("./rank-shifts.js").then(({ createRankShifts }) => {
+        if (!shiftPanel.isConnected) return;
+        rankShifts = createRankShifts(shiftPanel, result.geographic_neighbors, result.embedding_neighbors, {
+          colorFor: (stationId) => ringColors[category(stationId)],
+          onFocus: setActive,
+          onListen: (station) => {
+            setActive(station.station_id);
+            selectStation(station);
+          },
+        });
+        rankShifts.draw(activeStation);
+      }).catch(() => {
+        shiftPanel.querySelector("[data-rank-shift-status]").textContent = "The rank chart could not load.";
+      });
+    }
+    if (projectionData) {
+      const shownCounts = new Map();
+      for (const point of projectionPoints) {
+        shownCounts.set(point.cluster_id, (shownCounts.get(point.cluster_id) || 0) + 1);
+      }
+      const filters = [{ cluster_id: null, label: "All clusters", count: projectionPoints.length }];
+      projectionData.clusters.forEach((cluster) => {
+        const count = shownCounts.get(cluster.cluster_id);
+        if (count) filters.push({ ...cluster, count });
+      });
+      for (const filter of filters) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-pressed", String(filter.cluster_id === selectedCluster));
+        if (filter.cluster_id !== null) {
+          const swatch = document.createElement("i");
+          swatch.style.backgroundColor = clusterColor(filter.cluster_id);
+          button.append(swatch);
+        }
+        const label = document.createElement("span");
+        label.textContent = filter.label;
+        const count = document.createElement("span");
+        count.className = "cluster-count";
+        count.textContent = filter.count.toLocaleString();
+        button.append(label, count);
+        button.addEventListener("click", () => {
+          selectedCluster = filter.cluster_id;
+          for (const option of legend.querySelectorAll("button")) {
+            option.setAttribute("aria-pressed", String(option === button));
+          }
+          tooltip.hidden = true;
+          setActive(null);
+          requestDraw();
+        });
+        legend.append(button);
+      }
     }
     function keepGlobeAnchor(coordinates, anchor) {
       for (let iteration = 0; iteration < 5; iteration += 1) {
@@ -343,6 +620,7 @@
     function beginDrag(point, pan) { return { x: point.x, y: point.y, rotation: state.rotation.slice(), yaw: state.yaw, pitch: state.pitch, panX: state.scatterPanX, panY: state.scatterPanY, pan }; }
     function pinchState() { const points = Array.from(pointers.values()); return { distance: Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y), x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 }; }
     function resetView() {
+      pauseTransition();
       if (state.view === "globe") { state.rotation = geographicOrigin ? [-geographicOrigin[0], -geographicOrigin[1], 0] : [0, -10, 0]; state.globeZoom = 1; }
       else { state.yaw = -.35; state.pitch = .2; state.scatterZoom = 1; state.scatterPanX = 0; state.scatterPanY = 0; }
       tooltip.hidden = true; requestDraw();
@@ -362,11 +640,12 @@
     container.querySelectorAll("[data-focus-station]").forEach((button) => {
       const station = stations.get(button.dataset.focusStation);
       button.addEventListener("mouseenter", () => setActive(station.station_id)); button.addEventListener("mouseleave", () => setActive(null)); button.addEventListener("focus", () => setActive(station.station_id)); button.addEventListener("blur", () => setActive(null));
-      button.addEventListener("click", () => { if (state.view === "globe") state.rotation = [-station.longitude, -station.latitude, 0]; else if (typeof station.z === "number") { const position = scatterPosition(station), center = scatterCenter(); if (position) { state.scatterPanX -= (position.x - center[0]) / width; state.scatterPanY -= (position.y - center[1]) / height; } } setActive(station.station_id); requestDraw(); selectStation(station); });
+      button.addEventListener("click", () => { if (state.view === "globe") state.rotation = [-station.longitude, -station.latitude, 0]; else if (state.view === "embedding" && typeof station.z === "number") { const position = scatterPosition(station), center = scatterCenter(); if (position) { state.scatterPanX -= (position.x - center[0]) / width; state.scatterPanY -= (position.y - center[1]) / height; } } setActive(station.station_id); requestDraw(); selectStation(station); });
     });
     canvas.addEventListener("contextmenu", (event) => event.preventDefault());
     canvas.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 && event.button !== 2) return;
+      if (state.view === "tradeoffs" || (event.button !== 0 && event.button !== 2)) return;
+      pauseTransition();
       event.preventDefault(); const point = pointerLocation(event); pointers.set(event.pointerId, point); canvas.setPointerCapture(event.pointerId);
       if (pointers.size === 1) { drag = beginDrag(point, event.shiftKey || event.button === 2); moved = false; }
       else if (pointers.size === 2) { pinch = pinchState(); drag = null; moved = true; }
@@ -392,7 +671,7 @@
       }
       const nearestPoint = nearest(point.x, point.y);
       if (nearestPoint) { setActive(nearestPoint.station.station_id); tooltipFor(nearestPoint.station, point.x, point.y); canvas.style.cursor = "pointer"; }
-      else { setActive(null); tooltip.hidden = true; canvas.style.cursor = "grab"; }
+      else { setActive(null); tooltip.hidden = true; canvas.style.cursor = state.view === "tradeoffs" ? "default" : "grab"; }
     });
     function stopPointer(event) {
       pointers.delete(event.pointerId); pinch = null;
@@ -411,11 +690,13 @@
       document.getElementById("latitude").value = coordinates[1].toFixed(5); document.getElementById("longitude").value = coordinates[0].toFixed(5); geographicOrigin = coordinates; requestDraw();
       const form = document.getElementById("search-form"); if (formReady(form)) form.requestSubmit();
     });
-    canvas.addEventListener("wheel", (event) => { event.preventDefault(); const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1; const factor = Math.exp(-event.deltaY * unit * (event.ctrlKey ? .008 : .0015)); zoom(Math.max(.5, Math.min(2, factor)), pointerLocation(event)); }, { passive: false });
+    canvas.addEventListener("wheel", (event) => { if (state.view === "tradeoffs") return; event.preventDefault(); const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1; const factor = Math.exp(-event.deltaY * unit * (event.ctrlKey ? .008 : .0015)); zoom(Math.max(.5, Math.min(2, factor)), pointerLocation(event)); }, { passive: false });
     canvas.addEventListener("keydown", (event) => {
-      if (["+", "="].includes(event.key)) zoom(1.5); else if (event.key === "-") zoom(1 / 1.5);
-      else if (event.key === "g" || event.key === "G") setView("globe");
+      if (event.key === "g" || event.key === "G") setView("globe");
       else if ((event.key === "e" || event.key === "E") && projectionData) setView("embedding");
+      else if ((event.key === "t" || event.key === "T") && projectionPoints.length) setView("tradeoffs");
+      else if (state.view === "tradeoffs") return;
+      else if (["+", "="].includes(event.key)) zoom(1.5); else if (event.key === "-") zoom(1 / 1.5);
       else if (event.key === "l" || event.key === "L") toggleLabels();
       else if (event.key === "r" || event.key === "R") resetView();
       else if (event.key.startsWith("Arrow")) {
@@ -428,7 +709,13 @@
       event.preventDefault();
     });
     const observer = new ResizeObserver(resize); observer.observe(stage);
-    cleanup = () => { observer.disconnect(); if (drawFrame !== null) cancelAnimationFrame(drawFrame); };
+    cleanup = () => {
+      observer.disconnect();
+      pauseTransition();
+      if (drawFrame !== null) cancelAnimationFrame(drawFrame);
+      if (embeddingScene) embeddingScene.dispose();
+      rankShifts?.dispose();
+    };
     resize(); setView(state.view);
     cachedJson("/static/vendor/ne_110m_admin_0_countries.geojson").then((collection) => { if (!canvas.isConnected) return; countries = collection; loading.hidden = true; requestDraw(); }).catch(() => { loading.textContent = "Country outlines unavailable"; });
     cachedJson("/api/stations").then((catalog) => { if (!canvas.isConnected || !Array.isArray(catalog)) return; globeStations = new Map(catalog.map((station) => [station.station_id, station])); stations.forEach((station, stationId) => globeStations.set(stationId, { ...globeStations.get(stationId), ...station })); requestDraw(); }).catch(() => { if (canvas.isConnected) { loading.textContent = "Station catalog unavailable"; loading.hidden = state.view !== "globe"; } });

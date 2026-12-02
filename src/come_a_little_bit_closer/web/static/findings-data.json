@@ -1,0 +1,38 @@
+{
+  "probes": [
+    {"model": "Qwen3-4B-Base", "family": "decoder", "layer": 34, "random": [118, 146], "spatial": [116, 259], "smallRandom": [19, 72, 134], "smallSpatial": [47, 93, 148]},
+    {"model": "Qwen3-Embedding-4B", "family": "decoder", "layer": 33, "random": [127, 150], "spatial": [137, 277], "smallRandom": [33, 79, 132], "smallSpatial": [32, 74, 119]},
+    {"model": "Qwen3-8B-Base", "family": "decoder", "layer": 33, "random": [184, 207], "spatial": [162, 305], "smallRandom": [57, 119, 193], "smallSpatial": [33, 95, 161]},
+    {"model": "Qwen3-Embedding-8B", "family": "decoder", "layer": 33, "random": [205, 214], "spatial": [199, 335], "smallRandom": [82, 138, 204], "smallSpatial": [54, 102, 161]},
+    {"model": "Mistral-7B", "family": "decoder", "layer": 27, "random": [245, 274], "spatial": [210, 306], "smallRandom": [104, 182, 276], "smallSpatial": [69, 134, 204]},
+    {"model": "e5-mistral", "family": "decoder", "layer": 25, "random": [239, 263], "spatial": [243, 306], "smallRandom": [95, 168, 256], "smallSpatial": [71, 131, 197]},
+    {"model": "Gemma-2-9B", "family": "decoder", "layer": 35, "random": [296, 325], "spatial": [259, 375], "smallRandom": [140, 224, 320], "smallSpatial": [120, 193, 270]},
+    {"model": "bge-multilingual-gemma2", "family": "decoder", "layer": 33, "random": [272, 304], "spatial": [277, 367], "smallRandom": [135, 211, 301], "smallSpatial": [121, 189, 261]},
+    {"model": "XLM-R base", "family": "encoder", "layer": 12, "random": [-5, 0], "spatial": [0, 12]},
+    {"model": "multilingual-e5-base", "family": "encoder", "layer": 8, "random": [0, 6], "spatial": [20, 50]},
+    {"model": "XLM-R large", "family": "encoder", "layer": 3, "random": [0, 1], "spatial": [-12, 6]},
+    {"model": "BGE-M3 (RetroMAE)", "family": "encoder", "layer": 16, "random": [-4, 3], "spatial": [-2, 20]},
+    {"model": "BGE-M3 (unsupervised)", "family": "encoder", "layer": 16, "random": [4, 12], "spatial": [6, 35]},
+    {"model": "BGE-M3 (final)", "family": "encoder", "layer": 16, "random": [-2, 4], "spatial": [6, 41]},
+    {"model": "XLM-R XL (3.5B)", "family": "encoder", "layer": 32, "random": [-1, 12], "spatial": [0, 31]}
+  ],
+  "reflection": [
+    {"model": "Qwen3-4B", "mean": [[0.057, 0.063], [0.103, 0.110]], "last": [[0.018, 0.024], [0.104, 0.119]]},
+    {"model": "Qwen3-8B", "mean": [[0.063, 0.073], [0.132, 0.144]], "last": [[0.021, 0.027], [0.125, 0.144]]},
+    {"model": "Mistral-7B → e5-mistral", "mean": [[0.125, 0.132], [0.142, 0.157]], "last": [[0.043, 0.051], [0.245, 0.274]]},
+    {"model": "Gemma-2-9B → bge-gemma2", "mean": [[0.172, 0.184], [0.185, 0.213]], "last": [[0.168, 0.179], [0.196, 0.211]]}
+  ],
+  "search": {
+    "ceiling": {"random": 0.503, "spatial": 0.513},
+    "models": [
+      {"model": "harrier-oss-v1-27B", "random": [0.094, 0.110, 0.164, 0.218], "spatial": [0.096, 0.109, 0.167, 0.223], "passedRuns": 6},
+      {"model": "Nemotron-3-Embed-8B", "random": [0.065, null, 0.174, 0.196], "spatial": [0.061, null, 0.186, 0.203], "passedRuns": null},
+      {"model": "e5-mistral", "random": [0.086, 0.102, 0.125, 0.177], "spatial": [0.088, 0.111, 0.133, 0.171], "passedRuns": 6},
+      {"model": "bge-multilingual-gemma2", "random": [0.055, 0.089, 0.117, 0.140], "spatial": [0.050, 0.103, 0.134, 0.147], "passedRuns": 1},
+      {"model": "Octen-Embedding-8B", "random": [0.054, 0.055, 0.066, 0.092], "spatial": [0.066, 0.067, 0.080, 0.109], "passedRuns": 4},
+      {"model": "Qwen3-Embedding-8B", "random": [0.044, 0.056, 0.052, 0.085], "spatial": [0.038, 0.056, 0.078, 0.103], "passedRuns": 1, "descriptive": true},
+      {"model": "Qwen3-Embedding-4B", "random": [0.016, 0.017, 0.028, 0.060], "spatial": [0.003, 0.012, 0.047, 0.067], "passedRuns": 3},
+      {"model": "harrier-oss-v1-0.6B", "random": [0.038, 0.041, 0.053, 0.059], "spatial": [0.034, 0.033, 0.049, 0.055], "passedRuns": 4}
+    ]
+  }
+}

@@ -8,6 +8,8 @@ Downloaded on 2026-10-17. The explorer makes no request to an external tile serv
 
 D3 7.9.0 is vendored from <https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js> for accurate orthographic projection and horizon clipping. License: ISC; see `D3-LICENSE`. SHA-256: `f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539`.
 
+Three.js 0.183.2 uses `build/three.module.min.js` and `build/three.core.min.js` from the official [npm release](https://registry.npmjs.org/three/-/three-0.183.2.tgz). The embedding view loads both files locally. The MIT license is in `three-0.183.2/LICENSE`.
+
 Country boundaries, downloaded 2026-10-17 from the official Natural Earth repository (public domain):
 
 | File | Source | SHA-256 |
