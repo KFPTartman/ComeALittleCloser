@@ -20,7 +20,7 @@ from come_a_little_bit_closer.web.schemas import (
 
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     configuration = settings or WebSettings()
-    initialize_catalog(configuration.database)
+    initialize_catalog(configuration.database, refresh=configuration.refresh_catalog)
     retriever = Retriever(configuration)
     globe_stations = [
         GlobeStation(
@@ -31,7 +31,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             longitude=station.coordinates.longitude,
             stream_url=station.stream_url,
         )
-        for station in retriever.catalog.stations()
+        for station in retriever.stations
     ]
     web_directory = Path(__file__).parent
     templates = Jinja2Templates(directory=web_directory / "templates")

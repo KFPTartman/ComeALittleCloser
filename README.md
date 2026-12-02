@@ -8,19 +8,21 @@ A radio explorer and research codebase comparing geographic and embedding neighb
 
 Run commands from the project root with Python 3.12 and uv. Plain `uv sync` and `uv run` select the CPU environment. The `cpu` and `ampere` extras are mutually exclusive; the default `cpu` dependency group activates the CPU extra.
 
-Restore the frozen Radio Browser file to `data/raw/radio-browser-geolocated.json` to use existing experiment artifacts. For a new catalog, download a fresh snapshot:
+Restore the frozen Radio Browser file to `data/raw/radio-browser-geolocated.json` to use existing experiment artifacts. For a new catalog, refresh from the live Radio Browser API:
 
 ```bash
-mkdir -p data/raw
-curl --fail --location --output data/raw/radio-browser-geolocated.json 'https://de1.api.radio-browser.info/json/stations/search?has_geo_info=true&hidebroken=true&limit=100000&order=name'
-uv sync --locked
-uv run --locked -m come_a_little_bit_closer.storage.catalog
+uv run --locked -m come_a_little_bit_closer.data.radio_browser
+uv run --locked -m come_a_little_bit_closer.models.batch --all
 uv run --locked uvicorn come_a_little_bit_closer.web.app:create_app --factory --host 127.0.0.1 --port 8765
 ```
 
-Open [localhost:8765](http://127.0.0.1:8765/). The initial globe has no query, origin, or selected model. Enter query text, select a model, and click the globe to set an origin. Station selection starts playback; search preserves the player and selected view. Both views support drag, wheel/trackpad/pinch zoom, and keyboard controls. Embedding view supports Shift/right-drag pan.
+Open [localhost:8765](http://127.0.0.1:8765/). The API refresh writes a timestamped backup under `data/raw/snapshots/`, rebuilds the DuckDB catalog, and records the fetch checksum next to the snapshot. Audio always streams directly from the station URLs returned by the API; the local files are metadata and embedding caches.
 
-A fresh download will differ from the recorded snapshot. Rebuild its catalog and embeddings together; do not mix new data with frozen experiment caches. Raw snapshots, databases, vectors, and results are excluded from Git.
+Embedding caches are incremental. Each cache stores a document hash per station, so a refresh only embeds stations that are new or whose name, tags, country, or coordinates changed. Run the batch command once per model (`qwen3`, `bge-m3`, `e5`, `embeddinggemma`, `clap`) or pass `--all`. Existing caches without document hashes are reused by station ID; pass `--no-trust-legacy` to re-embed them. Stations without a cache still appear on the globe, and the results drawer reports coverage. A large refresh is a GPU job; see [ops/README.md](ops/README.md) for the Ampere commands.
+
+The initial globe has no query, origin, or selected model. Enter query text, select a model, and click the globe to set an origin. Station selection starts playback; search preserves the player and selected view. Both views support drag, wheel/trackpad/pinch zoom, and keyboard controls. Embedding view supports Shift/right-drag pan.
+
+A fresh download will differ from the recorded snapshot. The demo reuses cached vectors by station ID and embeds only new or changed stations; frozen experiment artifacts still require their recorded snapshot. Raw snapshots, databases, vectors, and results are excluded from Git.
 
 ## Genre and distance
 
@@ -30,7 +32,7 @@ The main lists compare Haversine and full-dimensional cosine on that shared cand
 
 An unrecognized genre is shown as **All stations · no genre detected**. A recognized genre with no candidates produces empty spatial rankings. Matching is lexical; it does not infer taxonomy parents, synonyms, negation, or complex intent. The coordinate control uses unit-coordinate vectors rather than a learned encoder.
 
-PCA and deterministic spherical k-means use the full station corpus. The projection frame and cluster colors remain fixed across queries. Cosine retrieval uses original vectors, not projected distances. The globe always displays the full catalog independently of genre eligibility. Natural Earth geometry is unmodified; map colors are schematic.
+PCA and deterministic spherical k-means use the full embedded corpus for the selected model, or the full catalog for the coordinate control. The projection frame and cluster colors remain fixed across queries. Cosine retrieval uses original vectors, not projected distances. The globe always displays the full catalog independently of genre eligibility. Natural Earth geometry is unmodified; map colors are schematic.
 
 ## Embeddings and hardware
 

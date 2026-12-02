@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from come_a_little_bit_closer.geometry.schemas import EmbeddingMatrix, EmbeddingVector
 from come_a_little_bit_closer.models.artifacts import save_embeddings
+from come_a_little_bit_closer.models.catalog import find_model
 from come_a_little_bit_closer.models.schemas import (
     EmbeddingManifest,
     ModelEncoder,
@@ -141,6 +142,30 @@ def test_catalog_rejects_different_source_snapshot(web_settings: WebSettings) ->
         initialize_catalog(web_settings.database)
 
 
+def test_catalog_refresh_rebuilds_from_changed_source(
+    web_settings: WebSettings,
+) -> None:
+    initialize_catalog(web_settings.database)
+    web_settings.database.source_path.write_text(
+        json.dumps(
+            [
+                {
+                    "stationuuid": "refreshed",
+                    "name": "Refreshed station",
+                    "url_resolved": "https://example.org/refreshed",
+                    "countrycode": "US",
+                    "tags": "rock",
+                    "geo_lat": 0.0,
+                    "geo_long": 0.0,
+                }
+            ]
+        )
+    )
+    stats = initialize_catalog(web_settings.database, refresh=True)
+    assert stats.station_count == 1
+    assert stats.source_sha256 == snapshot_sha256(web_settings.database.source_path)
+
+
 class QueryEncoder:
     def documents(self, texts: list[str], batch_size: int) -> EmbeddingMatrix:
         raise RuntimeError("The fixture only supports query inference.")
@@ -175,8 +200,8 @@ def learned_cache(
         np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
         EmbeddingManifest(
             model_id="qwen3",
-            checkpoint="fixture",
-            revision="fixture",
+            checkpoint=find_model("qwen3").checkpoint,
+            revision=find_model("qwen3").revision,
             source_sha256=snapshot_sha256(web_settings.database.source_path),
             station_count=2,
             dimensions=3,
@@ -284,3 +309,63 @@ def test_genre_boundaries_ambiguity_and_missing_candidates(
         ).json()
         assert unrelated["genre_selection"]["source"] == "none"
         assert unrelated["eligible_stations"] == 2
+
+
+@pytest.fixture
+def partial_cache(
+    web_settings: WebSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def query_encoder(
+        spec: ModelSpec, revision: str, device: str, max_sequence_length: int
+    ) -> ModelEncoder:
+        assert spec.model_id == "qwen3"
+        return QueryEncoder()
+
+    monkeypatch.setattr(
+        "come_a_little_bit_closer.web.retrieval.create_encoder", query_encoder
+    )
+    monkeypatch.setattr(
+        "come_a_little_bit_closer.web.retrieval.inference_installed", lambda: True
+    )
+    save_embeddings(
+        web_settings.embedding_directory / "qwen3.npz",
+        ["across"],
+        np.array([[1.0, 0.0, 0.0]]),
+        EmbeddingManifest(
+            model_id="qwen3",
+            checkpoint=find_model("qwen3").checkpoint,
+            revision=find_model("qwen3").revision,
+            source_sha256=snapshot_sha256(web_settings.database.source_path),
+            station_count=1,
+            dimensions=3,
+            created_at="fixture",
+            max_sequence_length=256,
+            sentence_transformers_version="fixture",
+        ),
+    )
+
+
+@pytest.mark.usefixtures("partial_cache")
+def test_partial_embedding_coverage_limits_learned_search(
+    web_settings: WebSettings, query_values: dict[str, str]
+) -> None:
+    with TestClient(create_app(web_settings)) as client:
+        result = client.get(
+            "/api/search",
+            params=query_values | {"model": "qwen3", "query": "drum and bass"},
+        ).json()
+        assert result["embedded_stations"] == 1
+        assert result["catalog_stations"] == 2
+        assert result["eligible_stations"] == 1
+        assert [
+            neighbor["station_id"] for neighbor in result["embedding_neighbors"]
+        ] == ["across"]
+        assert [point["station_id"] for point in result["projection"]["points"]] == [
+            "across"
+        ]
+        fragment = client.get(
+            "/explore",
+            params=query_values | {"model": "qwen3", "query": "drum and bass"},
+        ).text
+        assert "Embeddings cover 1 of 2 catalog stations" in " ".join(fragment.split())

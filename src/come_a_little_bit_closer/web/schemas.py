@@ -17,6 +17,7 @@ class WebSettings(BaseSettings):
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
     embedding_directory: Path = Path("data/processed/embeddings")
     query_device: str = "cpu"
+    refresh_catalog: bool = True
     genre_vocabulary_path: Path = Path("data/musicbrainz-genres.json")
     geometry: GeometrySettings = Field(default_factory=GeometrySettings)
     projection: ProjectionSettings = Field(default_factory=ProjectionSettings)
@@ -70,6 +71,8 @@ class SearchResult(BaseModel):
     model_description: str
     is_learned: bool
     eligible_stations: int
+    embedded_stations: int = 0
+    catalog_stations: int = 0
     overlap_at_k: float
     geographic_neighbors: list[Neighbor]
     embedding_neighbors: list[Neighbor]

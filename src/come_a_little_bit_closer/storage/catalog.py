@@ -18,14 +18,24 @@ def snapshot_sha256(source_path: Path) -> str:
         return hashlib.file_digest(source_file, "sha256").hexdigest()
 
 
-def initialize_catalog(settings: DatabaseSettings) -> CatalogStats:
+def initialize_catalog(
+    settings: DatabaseSettings, refresh: bool = False
+) -> CatalogStats:
     if settings.database_path.exists():
         catalog = StationCatalog(settings.database_path)
         stats = catalog.stats()
         if settings.source_path.exists():
             if snapshot_sha256(settings.source_path) != stats.source_sha256:
-                raise ValueError("Source snapshot differs from the catalog provenance.")
+                if not refresh:
+                    raise ValueError(
+                        "Source snapshot differs from the catalog provenance."
+                    )
+                return rebuild_catalog(settings)
         return stats
+    return rebuild_catalog(settings)
+
+
+def rebuild_catalog(settings: DatabaseSettings) -> CatalogStats:
     settings.database_path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=settings.database_path.parent) as temporary_directory:
         temporary_path = Path(temporary_directory) / "stations.duckdb"
